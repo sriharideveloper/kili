@@ -17,7 +17,7 @@ A sleek, local-first **body-doubling AI companion + autonomous desktop agent** i
 **Requirements:** Node.js `20.9+` (Python + Pillow optional for native Win32 screen control & MS Paint drawing).
 
 ```bash
-git clone <your-repo-url> kili
+git clone https://github.com/sriharideveloper/kili
 cd kili
 npm install
 npm run build

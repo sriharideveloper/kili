@@ -105,8 +105,20 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Skydive server listening on http://localhost:${PORT}`);
+let currentPort = PORT;
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE' && currentPort < PORT + 10) {
+    console.log(`Port ${currentPort} already in use — trying ${currentPort + 1}...`);
+    currentPort += 1;
+    server.listen(currentPort, '0.0.0.0');
+    return;
+  }
+  console.error(err);
+  process.exit(1);
+});
+
+server.listen(currentPort, '0.0.0.0', () => {
+  console.log(`kili server listening on http://localhost:${currentPort}`);
   console.log(`Sarvam API configured: ${Boolean(process.env.SARVAM_API_KEY)}`);
   warmDesktopHelpers();
 });
