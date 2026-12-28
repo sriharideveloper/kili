@@ -11,11 +11,14 @@
 
 import {
   executeDraftEmail,
+  executeDrawInPaint,
   executeOpenApp,
+  executeOpenInIde,
   executeOpenUrl,
   executeSearchWeb,
   executeWriteCode,
 } from './agentActions.mjs';
+import { getMemoryContext } from './memoryStore.mjs';
 import {
   captureDesktop,
   clearDesktopOverlay,
@@ -405,14 +408,28 @@ export async function executeActionList(
 
     try {
       if (kind === 'open_app') {
-        executed.push({ ...(await executeOpenApp(act.app)), signature: sig });
+        executed.push({ ...(await executeOpenApp(act.app, act.browser || 'default')), signature: sig });
       } else if (kind === 'open_url') {
-        executed.push({ ...(await executeOpenUrl(act.url)), signature: sig });
+        executed.push({ ...(await executeOpenUrl(act.url, act.browser || 'default')), signature: sig });
       } else if (kind === 'search_web') {
-        executed.push({ ...(await executeSearchWeb(act.query)), signature: sig });
+        executed.push({ ...(await executeSearchWeb(act.query, act.browser || 'default')), signature: sig });
+      } else if (kind === 'open_in_ide') {
+        executed.push({
+          ...(await executeOpenInIde({ filename: act.filename || '', ide: act.ide || 'vscode' })),
+          signature: sig,
+        });
+      } else if (kind === 'draw_in_paint') {
+        executed.push({
+          ...(await executeDrawInPaint({
+            filename: act.filename || 'painting.png',
+            pythonScript: act.pythonScript || '',
+            strokes: act.strokes || null,
+          })),
+          signature: sig,
+        });
       } else if (kind === 'draft_email') {
         executed.push({
-          ...(await executeDraftEmail({ to: act.to, subject: act.subject, body: act.body })),
+          ...(await executeDraftEmail({ to: act.to, subject: act.subject, body: act.body, browser: act.browser || 'default' })),
           signature: sig,
         });
       } else if (kind === 'write_code') {
@@ -580,32 +597,12 @@ export async function runSkydiveStep(apiKey, body) {
     // continue gracefully
   }
 
-  // Self-window mirror guard: refuse to click inside kili's own tab (prevents hall-of-mirrors loop!)
+  // Track whether the foreground window is kili itself so we ONLY block blind clicks on ourselves
+  // (NEVER block open_app, open_url, draw_in_paint, write_code, or draft_email!)
   const isLookingAtSelf =
     /kili\s*[—–-]\s*open skydive|localhost:4173/i.test(windowTitle) &&
     !/\bkili\b/i.test(goal);
-  if (isLookingAtSelf && mode === 'control' && needsCapture) {
-    const msg =
-      "I'm looking at my own kili window — clicking here would just loop! Click the app you want me to control (like MS Paint on your taskbar), or ask this in the Companion tab to create or draw directly.";
-    return {
-      status: 200,
-      payload: {
-        thought: 'Stopped self-capture loop (foreground window is kili itself).',
-        spoken: msg,
-        status: 'need_info',
-        overlays: [],
-        cursor: null,
-        actions: [],
-        executed: [{ ok: false, skipped: true, summary: 'Foreground window is kili itself — switch to your target app first.' }],
-        model: plannerModel,
-        latencyMs: Date.now() - startedAt,
-        screenshot: imageBase64 ? `data:image/jpeg;base64,${imageBase64}` : '',
-        screenWidth: screenMeta.screenWidth,
-        screenHeight: screenMeta.screenHeight,
-        clef: null,
-      },
-    };
-  }
+  const sharedMemory = getMemoryContext();
 
   // 2. Run Windows WinRT OCR (exact text + bounding boxes!) AND Sarvam Clef 27B IN PARALLEL!
   const [ocrRes, clef] = await Promise.all([
@@ -665,9 +662,11 @@ export async function runSkydiveStep(apiKey, body) {
     '    OR {"action":"write_slides","filename":"deck.html","title":"...","slides":[{"heading":"...","bullets":["..."],"notes":"..."}]}',
     '    OR {"action":"write_code","filename":"widget.html","content":"complete self-contained html","openInBrowser":true}',
     '    OR {"action":"draft_email","to":"","subject":"...","body":"..."}',
-    '    OR {"action":"open_app","app":"mail|gmail|calendar|docs|sheets|slides|drive|github|youtube|notion|figma|chatgpt|sarvam|vscode|notepad|calculator|explorer"}',
-    '    OR {"action":"open_url","url":"https://..."}',
-    '    OR {"action":"search_web","query":"..."}',
+    '    OR {"action":"open_app","app":"mail|gmail|calendar|docs|sheets|slides|drive|github|youtube|notion|figma|chatgpt|sarvam|chrome|brave|edge|vscode|antigravity|paint|mspaint|terminal|notepad|calculator|explorer","browser":"default|chrome|brave|edge"}',
+    '    OR {"action":"open_url","url":"https://...","browser":"default|chrome|brave|edge"}',
+    '    OR {"action":"open_in_ide","filename":"optional_file","ide":"vscode|antigravity|notepad"}',
+    '    OR {"action":"draw_in_paint","filename":"art.png","pythonScript":"from PIL import Image, ImageDraw\\n...\\nimg.save(OUT_PATH)"}',
+    '    OR {"action":"search_web","query":"...","browser":"default|chrome|brave|edge"}',
     '    OR {"action":"click","x":0-1000,"y":0-1000,"label":"what you click"}',
     '    OR {"action":"double_click","x":0-1000,"y":0-1000}',
     '    OR {"action":"right_click","x":0-1000,"y":0-1000}',
@@ -692,6 +691,8 @@ export async function runSkydiveStep(apiKey, body) {
   const compactHistory = history.map((h, i) => `#${i + 1}: ${h.thought || ''} -> ${h.summary || ''}`).join('\n');
   const userText = [
     `Overall goal: "${goal}"`,
+    sharedMemory.facts.length ? `LONG-TERM USER MEMORY (ALWAYS OBEY): ${sharedMemory.facts.join('; ')}` : '',
+    isLookingAtSelf ? 'NOTE: The foreground window right now is kili itself! Do NOT emit raw click/drag/double_click/type on screen — instead use open_app / open_url / draw_in_paint / write_code / draft_email (or ask user to bring the target app to front).' : '',
     activeMilestone ? `ACTIVE MILESTONE TO EXECUTE NOW: "${activeMilestone}"` : '',
     steeringNote ? `LIVE USER STEERING / INTERRUPTION: "${steeringNote}"${isReiterate ? ' (REITERATE / REFINE existing output!)' : ''}` : '',
     completedMilestones.length ? `COMPLETED MILESTONES (DO NOT REDO): ${completedMilestones.join(' | ')}` : '',

@@ -29,6 +29,7 @@ import {
   listWorkspaceFiles,
 } from './agentActions.mjs';
 import { captureDesktop } from './desktopDriver.mjs';
+import { appendTurn, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { recordAudit } from './safetyNet.mjs';
 import {
   classifyShellCommand,
@@ -232,14 +233,20 @@ export async function handleJarvisRequest({ apiKey, body }) {
     ? body.parkingLot.map((p) => String(p).slice(0, 120)).slice(0, 10)
     : [];
   const stats = body.stats && typeof body.stats === 'object' ? body.stats : null;
-  const historyLimit = requestedBrain === 'deep' ? 10 : 6;
-  const historyCharCap = requestedBrain === 'deep' ? 800 : 420;
-  const history = Array.isArray(body.history)
+  const memory = getMemoryContext();
+  const historyLimit = requestedBrain === 'deep' ? 12 : 10;
+  const historyCharCap = requestedBrain === 'deep' ? 700 : 480;
+  const clientHistory = Array.isArray(body.history)
     ? body.history
         .filter((h) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string')
         .slice(-historyLimit)
         .map((h) => ({ role: h.role, content: h.content.slice(0, historyCharCap) }))
     : [];
+  // Hydrate server memory if client sent an empty history (e.g. fresh tab or Desktop tab!)
+  const history =
+    clientHistory.length > 0
+      ? clientHistory
+      : memory.recentTurns.slice(-historyLimit).map((t) => ({ role: t.role, content: t.text.slice(0, historyCharCap) }));
 
   // Compact token-efficient vision: screen OR webcam only read when explicitly attached or asked!
   const rawImage = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
@@ -310,6 +317,7 @@ export async function handleJarvisRequest({ apiKey, body }) {
     `- Installed browsers: ${installed.browsers.join(', ') || 'default'}`,
     `- Installed IDEs: ${installed.ides.join(', ') || 'none'}`,
     `- Workspace files: ${workspaceFiles.length ? workspaceFiles.map((f) => `${f.name} (${f.size}B)`).join(', ') : 'none'}`,
+    memory.facts.length ? `- LONG-TERM MEMORY (user preferences & facts — ALWAYS obey these!): ${memory.facts.map((f) => `"${f}"`).join('; ')}` : '',
     `- Focus anchor: "${activeAnchor || 'None'}" | Parked thoughts: ${JSON.stringify(parkingLot)}`,
     stats ? `- Stats: Level ${Math.floor((Number(stats.xp) || 0) / 100) + 1}, ${Number(stats.xp) || 0} XP, ${Number(stats.completed) || 0} done` : '',
     screenObservation ? `- Screen observation: ${screenObservation}` : '',
@@ -322,6 +330,8 @@ export async function handleJarvisRequest({ apiKey, body }) {
     '- For interactive visual UI work with no CLI equivalent, hand off cleanly via `delegate_desktop`.',
     '- Push back honestly when constraints conflict with reality or data is missing. Never fabricate outputs, prices, or claim an action succeeded unless a tool confirmed it.',
     '- Never try to read or expose `.env` files or API keys.',
+    '- When the user tells you a lasting preference (e.g. "always use Chrome", "my work Gmail is account 1", "my name is ..."), call the `remember` tool so you NEVER forget it.',
+    '- For switching Google/Gmail accounts directly, open `https://mail.google.com/mail/u/0/`, `/u/1/`, or `/u/2/` explicitly (with `browser` set) — or open `https://accounts.google.com/AccountChooser` if unsure which index.',
     '- Return a crisp 1–2 sentence `spoken` summary (for voice/lip-sync) AND a complete, genuinely insightful `answer` (rich markdown: headings, bold, lists, code, tables).',
     '',
     'OUTPUT EXACTLY ONE RAW JSON OBJECT PER TURN (no markdown fences outside JSON):',
@@ -335,6 +345,7 @@ export async function handleJarvisRequest({ apiKey, body }) {
     '  {"type":"tool","tool":"write_code","args":{"filename":"...","content":"...","openInBrowser":false},"reason":"why"}',
     '  {"type":"tool","tool":"run_code","args":{"filename":"..."},"reason":"why"}',
     '  {"type":"tool","tool":"draw_in_paint","args":{"filename":"art.png","pythonScript":"...using OUT_PATH..."},"reason":"why"}',
+    '  {"type":"tool","tool":"remember","args":{"fact":"concise lasting preference/fact"},"reason":"save to persistent memory"}',
     '',
     'FINAL TURN (optionally triggers one final action):',
     '  {"type":"final","mood":"warm|excited|focused|alert","spoken":"1-2 crisp sentences","answer":"full thorough markdown answer","action":{"kind":"...", ...}}',
@@ -365,7 +376,7 @@ export async function handleJarvisRequest({ apiKey, body }) {
         modelResp = await callModel(apiKey, {
           model: usedModel,
           messages,
-          maxTokens: usedModel === 'deepseekv4.1-flash-1214' ? 3200 : 1800,
+          maxTokens: usedModel === 'deepseekv4.1-flash-1214' ? 4200 : 2800,
           temperature: 0.25,
         });
       } catch (err) {
@@ -462,6 +473,8 @@ export async function handleJarvisRequest({ apiKey, body }) {
             pythonScript: args.pythonScript || '',
             strokes: args.strokes || null,
           });
+        } else if (toolName === 'remember') {
+          toolOutput = rememberFact(args.fact);
         } else {
           toolOutput = { ok: false, summary: `Unknown tool "${toolName}"` };
         }
@@ -538,6 +551,10 @@ export async function handleJarvisRequest({ apiKey, body }) {
       cleanText(finalPlan.spoken || fullAnswer.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ')),
       260,
     );
+
+    // Persist turn into long-term server memory so neither reloads nor tab switches cause amnesia!
+    appendTurn('user', message);
+    appendTurn('assistant', `${spoken}${execResult?.summary ? ` [${execResult.summary}]` : ''}`);
 
     return {
       status: 200,

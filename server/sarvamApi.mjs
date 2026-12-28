@@ -34,6 +34,7 @@ import {
 } from './skydiveEngine.mjs';
 import { handleJarvisRequest } from './jarvisApi.mjs';
 import { JOB_ROLE_PACKS, listRecentWorkspaceFiles, readWorkspaceFull } from './jobActions.mjs';
+import { clearMemory, forgetFact, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { clearAuditLog, getAuditLog } from './safetyNet.mjs';
 import { consumeShellApproval, killAllActiveShells } from './shellTools.mjs';
 import { getSimliStatus, mintSimliToken } from './simliApi.mjs';
@@ -983,6 +984,24 @@ export async function dispatchApi(req, res) {
     } catch (err) {
       sendJson(res, 502, { error: err instanceof Error ? err.message : 'Simli token error' });
     }
+    return true;
+  }
+  if (url.pathname === '/api/jarvis/memory' && req.method === 'GET') {
+    sendJson(res, 200, getMemoryContext());
+    return true;
+  }
+  if (url.pathname === '/api/jarvis/memory' && req.method === 'POST') {
+    try {
+      const body = await readJson(req);
+      sendJson(res, 200, rememberFact(body.fact));
+    } catch {
+      sendJson(res, 400, { ok: false });
+    }
+    return true;
+  }
+  if (url.pathname === '/api/jarvis/memory' && req.method === 'DELETE') {
+    const id = url.searchParams.get('id');
+    sendJson(res, 200, id ? forgetFact(id) : clearMemory());
     return true;
   }
   if (url.pathname === '/api/jarvis/audit' && req.method === 'GET') {

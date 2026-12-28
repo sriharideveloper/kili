@@ -102,6 +102,7 @@ const STATS_KEY = 'kili_jarvis_stats_v1';
 const PARK_KEY = 'kili_jarvis_parking_v1';
 const ANCHOR_KEY = 'kili_jarvis_anchor_v1';
 const PLAYBOOKS_KEY = 'kili_skydive_playbooks_v1';
+const FEED_KEY = 'kili_feed_v2';
 
 const QUICK_ACTIONS = [
   { label: 'Analyze Skydive vs ₹20k', kind: 'jarvis' as const, prompt: 'I have a ₹20,000 budget and 1 weekend from Bengaluru. Should I skydive in Mysore or do something smarter? Research real prices and give honest trade-offs.' },
@@ -176,15 +177,19 @@ export default function App() {
   const [playbooks, setPlaybooks] = useState<CompiledPlaybook[]>(() => loadJson<CompiledPlaybook[]>(PLAYBOOKS_KEY, []));
 
   const [input, setInput] = useState('');
-  const [feed, setFeed] = useState<FeedItem[]>(() => [
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: `Hey, I'm ${loadCoachProfile().name}. Talk to me here, pop me out beside your apps, or switch to Desktop for Open Skydive screen guidance, click approvals, and automation.`,
-      action: 'none',
-      ts: Date.now(),
-    },
-  ]);
+  const [feed, setFeed] = useState<FeedItem[]>(() => {
+    const saved = loadJson<FeedItem[]>(FEED_KEY, []);
+    if (Array.isArray(saved) && saved.length > 0) return saved.slice(-40);
+    return [
+      {
+        id: 'welcome',
+        role: 'assistant',
+        text: `Hey, I'm ${loadCoachProfile().name}. Talk to me here, pop me out beside your apps, or switch to Desktop for Open Skydive screen guidance, click approvals, and automation.`,
+        action: 'none',
+        ts: Date.now(),
+      },
+    ];
+  });
 
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -210,6 +215,9 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(PLAYBOOKS_KEY, JSON.stringify(playbooks)); } catch { /* ignore */ }
   }, [playbooks]);
+  useEffect(() => {
+    try { localStorage.setItem(FEED_KEY, JSON.stringify(feed.slice(-40))); } catch { /* ignore */ }
+  }, [feed]);
 
   useEffect(() => {
     void fetchServerStatus().then((st) => {
@@ -512,7 +520,8 @@ export default function App() {
     speaking,
     language,
     useSaaras: serverReady,
-    allowBargeIn: true,
+    // Disable aggressive speaker-triggered barge-in while Simli WebRTC plays so Lina NEVER cuts herself off!
+    allowBargeIn: !simli.isLive,
     onBargeIn: () => {
       stopSpeakRef.current?.();
       if (simli.isLive) simli.clearSpeech();
@@ -1435,6 +1444,23 @@ export default function App() {
               <span className="section-label">RECENT ACTIONS ({auditLog.length})</span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button type="button" className="btn-ghost-xs" onClick={() => void refreshAudit()}>Refresh</button>
+                <button
+                  type="button"
+                  className="btn-ghost-xs"
+                  onClick={() => {
+                    setFeed([
+                      {
+                        id: 'welcome',
+                        role: 'assistant',
+                        text: `Fresh chat started — long-term preferences are still remembered.`,
+                        action: 'none',
+                        ts: Date.now(),
+                      },
+                    ]);
+                  }}
+                >
+                  Clear Chat
+                </button>
                 <button type="button" className="btn-danger-sm" onClick={() => void triggerGlobalStop()}>Kill All</button>
               </div>
             </div>
