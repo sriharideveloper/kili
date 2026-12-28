@@ -7,6 +7,7 @@
  *
  * Collections: profile, records[], scans[], flawStates{}, whatsappMessages[], tokenStats{}, cache{}
  */
+import { Redis } from '@upstash/redis';
 import { getTenantId } from './auth.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -160,16 +161,26 @@ function writeLocalDb(db, tenantId = 'default') {
   fs.renameSync(tmp, fp);
 }
 
+function getUpstashClient() {
+  if (!hasUpstash()) return null;
+  return new Redis({
+    url: process.env.UPSTASH_REDIS_REST_URL,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN,
+  });
+}
+
 async function readCloudDb(tenantId = 'default') {
   const k = tenantKey(tenantId);
-  if (hasUpstash()) {
-    const res = await fetch(`${process.env.UPSTASH_REDIS_REST_URL}/get/kili_db_v1_${k}`, {
-      headers: { Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}` },
-    });
-    if (!res.ok) return readLocalDb(k);
-    const data = await res.json();
-    if (!data?.result) return emptyDb();
-    return { ...emptyDb(), ...JSON.parse(data.result) };
+  const upstash = getUpstashClient();
+  if (upstash) {
+    try {
+      const data = await upstash.get(`kili_db_v1_${k}`);
+      if (!data) return emptyDb();
+      const parsed = typeof data === 'string' ? JSON.parse(data) : data;
+      return { ...emptyDb(), ...parsed };
+    } catch {
+      return readLocalDb(k);
+    }
   }
   if (hasSupabase()) {
     const url = `${process.env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/kili_state?id=eq.${encodeURIComponent(k)}&select=data`;
@@ -190,15 +201,9 @@ async function readCloudDb(tenantId = 'default') {
 async function writeCloudDb(db, tenantId = 'default') {
   const k = tenantKey(tenantId);
   db.updatedAt = new Date().toISOString();
-  if (hasUpstash()) {
-    await fetch(`${process.env.UPSTASH_REDIS_REST_URL}/set/kili_db_v1_${k}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(JSON.stringify(db)),
-    });
+  const upstash = getUpstashClient();
+  if (upstash) {
+    await upstash.set(`kili_db_v1_${k}`, db);
     return;
   }
   if (hasSupabase()) {
