@@ -5,6 +5,7 @@
  *  - Passwordless Email 6-digit OTP (sends via Resend if RESEND_API_KEY is set, or returns instant demo code when unconfigured)
  *  - Open-source / Guest safe: unauthenticated requests fall back cleanly to tenant 'default'
  */
+import { Redis } from '@upstash/redis';
 import crypto from 'node:crypto';
 
 const COOKIE_NAME = 'kili_session';
@@ -15,7 +16,40 @@ const SECRET =
     .update(`kili-auth:${process.env.SARVAM_API_KEY || 'local-dev-secret-change-in-prod'}`)
     .digest('hex');
 
-const otpStore = new Map(); // email -> { code, exp }
+const otpStore = new Map(); // local fallback: email -> { code, exp }
+
+function getAuthRedis() {
+  if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) return null;
+  return new Redis({
+    url: process.env.UPSTASH_REDIS_REST_URL,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN,
+  });
+}
+
+async function saveOtp(email, code) {
+  const r = getAuthRedis();
+  if (r) {
+    await r.set(`kili_otp:${email}`, code, { ex: 600 });
+    return;
+  }
+  otpStore.set(email, { code, exp: Date.now() + 10 * 60 * 1000 });
+}
+
+async function consumeOtp(email, code) {
+  const r = getAuthRedis();
+  if (r) {
+    const stored = await r.get(`kili_otp:${email}`);
+    if (stored && String(stored) === String(code)) {
+      await r.del(`kili_otp:${email}`);
+      return true;
+    }
+    return false;
+  }
+  const stored = otpStore.get(email);
+  if (!stored || Date.now() > stored.exp || stored.code !== code) return false;
+  otpStore.delete(email);
+  return true;
+}
 
 function b64url(str) {
   return Buffer.from(str).toString('base64url');
@@ -139,7 +173,7 @@ export async function handleAuthRequest(req, res, url, readJson, sendJson) {
       return true;
     }
     const code = String(crypto.randomInt(100000, 999999));
-    otpStore.set(email, { code, exp: Date.now() + 10 * 60 * 1000 });
+    await saveOtp(email, code);
     const sent = await sendOtpEmail(email, code);
     sendJson(res, 200, {
       ok: true,
@@ -157,12 +191,11 @@ export async function handleAuthRequest(req, res, url, readJson, sendJson) {
     const email = String(body.email || '').trim().toLowerCase();
     const code = String(body.code || '').trim();
     const name = String(body.name || '').trim().slice(0, 48);
-    const stored = otpStore.get(email);
-    if (!stored || Date.now() > stored.exp || stored.code !== code) {
+    const valid = await consumeOtp(email, code);
+    if (!valid) {
       sendJson(res, 401, { error: 'Invalid or expired code.' });
       return true;
     }
-    otpStore.delete(email);
     const user = { id: userIdFromEmail(email), email, name: name || email.split('@')[0], provider: 'email' };
     const token = createSessionToken(user);
     setSessionCookie(res, token);
