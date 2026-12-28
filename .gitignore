@@ -1,0 +1,12 @@
+node_modules
+dist
+.vercel
+agent_workspace
+.env
+.env.*
+!.env.example
+__pycache__
+*.pyc
+*.log
+.DS_Store
+Thumbs.db

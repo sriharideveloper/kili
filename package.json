@@ -1,0 +1,26 @@
+{
+  "name": "kili-kalari-trainer",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Lightweight mobile-first Indian Martial Arts (Kalaripayattu Vadivu) PWA with on-device MediaPipe pose tracking and Sarvam AI voice coaching.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "start": "node server/index.mjs"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^0.10.21",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "simli-client": "^3.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}

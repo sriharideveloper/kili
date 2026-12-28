@@ -1,0 +1,23 @@
+{
+  "name": "Kili Jarvis — India's ADHD Buddy",
+  "short_name": "Kili Jarvis",
+  "description": "India-specific ADHD buddy Jarvis with intricate anime avatar, floating side-of-laptop PiP companion, Sarvam AI voice & real task execution.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#16100d",
+  "theme_color": "#16100d",
+  "icons": [
+    {
+      "src": "/assets/avatar-aanya.jpg",
+      "sizes": "540x720",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
