@@ -15,6 +15,7 @@ import {
   VolumeOnIcon,
 } from './components/Icons';
 import { JarvisAvatar } from './components/JarvisAvatar';
+import { PulseView } from './components/PulseView';
 import { RichAnswer } from './components/RichAnswer';
 import { WorkspaceView } from './components/WorkspaceView';
 import {
@@ -69,7 +70,7 @@ import {
 import { emergencyStop, fetchSkydiveHealth, type CompiledPlaybook, type SkydiveMode } from './services/skydive';
 import type { CoachMessage, LanguageCode } from './types';
 
-type ActiveTab = 'business' | 'companion' | 'workspace' | 'desktop';
+type ActiveTab = 'pulse' | 'business' | 'companion' | 'workspace' | 'desktop';
 
 interface FeedItem {
   id: string;
@@ -136,7 +137,7 @@ function formatMMSS(sec: number): string {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('business');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('pulse');
   const [businessProfile, setBusinessProfile] = useState<BusinessProfile>(() => loadBusinessProfile());
   const [coach, setCoach] = useState<CoachProfile>(() => loadCoachProfile());
   const [language, setLanguage] = useState<LanguageCode>('en-IN');
@@ -656,11 +657,12 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <span className="brand-name">kili</span>
-          <span className="brand-tag"><i />Business</span>
+          <span className="brand-tag"><i />Pulse</span>
         </div>
 
         <nav className="nav-tabs" aria-label="Workspace views">
           {([
+            { id: 'pulse', label: 'Pulse' },
             { id: 'business', label: 'Business Desk' },
             { id: 'companion', label: 'Chief of Staff' },
             { id: 'workspace', label: 'Workspace' },
@@ -781,6 +783,48 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="main-stage">
+        {activeTab === 'pulse' && (
+          <PulseView
+            profile={businessProfile}
+            onUpdateProfile={setBusinessProfile}
+            language={language}
+            coachName={coach.name}
+            coachGender={coach.gender}
+            visualMode={coach.visualMode}
+            mood={mood}
+            speaking={speaking}
+            listening={liveState === 'listening' || liveState === 'paused_tts'}
+            hearing={liveState === 'hearing'}
+            micLevel={micLevel}
+            screenActive={screenActive}
+            videoStream={simli.mediaStream}
+            lipSyncState={simli.status}
+            simliIsLive={simli.isLive}
+            simliStatus={simli.status}
+            simliError={simli.error}
+            liveMicEnabled={liveMicEnabled}
+            pipOpen={Boolean(pipWindow && !pipWindow.closed)}
+            caption={caption}
+            camEnabled={cam.enabled}
+            camPresence={cam.presence}
+            camVideoRef={cam.videoRef}
+            camError={cam.error}
+            onToggleCam={() => void cam.toggle()}
+            onCaptureCamSnapshot={() => cam.captureSnapshot()}
+            onSpeak={(text) => void speak(text)}
+            onToggleLipSync={handleLipSyncClick}
+            onTogglePopOut={() => void togglePopOutPiP()}
+            onToggleMic={() => {
+              unlockVoiceAudio();
+              setLiveMicEnabled((v) => !v);
+            }}
+            onSwapGender={() => handleSwapGender()}
+            onToggleVisualMode={toggleVisualMode}
+            onAwardXp={awardXp}
+            onOpenBusinessDesk={() => setActiveTab('business')}
+          />
+        )}
+
         {activeTab === 'business' && (
           <BusinessDeskView
             profile={businessProfile}

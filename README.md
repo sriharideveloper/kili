@@ -1,8 +1,11 @@
-# kili · Business — AI Chief of Staff for Indian Business Owners (BYOK)
+# kili · Pulse — Live Operations Brain for Indian SMBs & Freelancers (BYOK)
 
-A sleek, local-first **AI Business Chief of Staff** for Indian SMBs, D2C founders, agencies, clinics & freelancers — built on **Sarvam AI's full model stack** + **Simli real-time WebRTC lip-sync**, styled in **zero.university**'s crisp architectural light aesthetic. Anyone can clone, run, and bring their own API keys in under 60 seconds.
+An ultra-simple, local-first **Live Operations Brain** for Indian medium/small businesses & freelancers — fuse your **Company Records (CSV/ledger)** + **Shop Camera / CCTV (`Clef 27B` + `gemma4`)** + **Voice (`Saaras v4` + `Bulbul v3` + Simli lip-sync)**. Just ask *"How's my shop today?"* — **kili** finds every leak, ranks flaws by exact ₹ impact, and gives 1-click **WhatsApp / Gmail** fixes.
 
 ## Features
+- **Flagship `Pulse` (Live 3-Stream Brain)** — drop any `.csv` ledger/freelance tracker (or click **Shop** / **Freelance** live presets), turn on your **Live Shop Camera / CCTV** (or upload a photo), and ask one plain-English/Indian-language question.
+- **Deterministic ₹ Math + Zero Hallucinations** — Node.js computes exact overdue receivables, low-margin SKUs, waste/shrinkage, and freelance scope creep *before* calling the LLM.
+- **Multimodal Shop-Floor Radar** — **`Clef 27B`** detects `peak_busy / steady_normal / empty_slow / issue_detected` with calibrated attention probabilities; **`gemma4`** reads queues, clutter, shelves, or safety hazards.
 - **Flagship `Business Desk`** — turn messy overdue invoices, supplier quotes, GST bills, or angry customer complaints into calibrated risk scores, exact ₹/GST math tables, ready-to-send **WhatsApp / Gmail drafts**, and **real downloadable HTML (print-to-PDF) invoices, quotes & CSV spreadsheets**.
 - **6 Real Sarvam Models in One Workflow** — **`Sarvam Prism`** (~300ms calibrated category/urgency/₹-risk/churn triage), **`Clef 27B`** multimodal bill/screenshot red-flag detection, **`gemma4`** OCR extraction, **`glm5.3-flash`** (fast default) / **`deepseekv4.1-flash-1214`** (deep negotiation math), **`Bulbul v3`** TTS, and **`Saaras v4`** STT.
 - **4 One-Click Indian SMB Demo Cases** — Overdue B2B Payment (`₹1,85,000`), Packaging Vendor Quote Comparison (MOQ/Freight/GST), Angry D2C Refund & Review Threat, and 120-Unit Corporate Gift Quote.
