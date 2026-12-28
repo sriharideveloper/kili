@@ -19,7 +19,6 @@ import { LoginModal } from './components/LoginModal';
 import { PulseView } from './components/PulseView';
 import { RecordsView } from './components/RecordsView';
 import { RichAnswer } from './components/RichAnswer';
-import { WhatsAppView } from './components/WhatsAppView';
 import { WorkspaceView } from './components/WorkspaceView';
 import {
   AVATAR_MAP,
@@ -74,7 +73,7 @@ import {
 import { emergencyStop, fetchSkydiveHealth, type CompiledPlaybook, type SkydiveMode } from './services/skydive';
 import type { CoachMessage, LanguageCode } from './types';
 
-type ActiveTab = 'pulse' | 'records' | 'whatsapp' | 'business' | 'companion' | 'workspace' | 'desktop';
+type ActiveTab = 'pulse' | 'records' | 'business' | 'companion' | 'workspace' | 'desktop';
 
 interface FeedItem {
   id: string;
@@ -686,7 +685,6 @@ export default function App() {
           {([
             { id: 'pulse', label: 'Pulse' },
             { id: 'records', label: 'Records' },
-            { id: 'whatsapp', label: 'WhatsApp' },
             { id: 'business', label: 'Invoices' },
             { id: 'companion', label: 'Assistant' },
           ] as const).map((tab) => (
@@ -856,15 +854,6 @@ export default function App() {
             db={db}
             onRefresh={refreshDb}
             onGoPulse={() => setActiveTab('pulse')}
-          />
-        )}
-
-        {activeTab === 'whatsapp' && (
-          <WhatsAppView
-            db={db}
-            language={language}
-            onRefresh={refreshDb}
-            onSpeak={(text) => void speak(text)}
           />
         )}
 

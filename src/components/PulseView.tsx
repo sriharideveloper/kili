@@ -62,7 +62,7 @@ interface PulseViewProps {
   onSwapGender: () => void;
   onToggleVisualMode: () => void;
   onAwardXp: (xp: number) => void;
-  onGoTab: (tab: 'records' | 'whatsapp' | 'business') => void;
+  onGoTab: (tab: 'records' | 'business') => void;
 }
 
 const QUICK_ASKS = [
@@ -113,8 +113,6 @@ export function PulseView({
   const summary = db?.summary || { count: 0, revenue: 0, cost: 0, net: 0, waste: 0, overdue: 0, overdueCount: 0 };
   const activeName = db?.profile?.name || profile.name || 'My Business';
   const flawStates = db?.flawStates || {};
-  const waCount = db?.whatsappMessages?.length || 0;
-  const lastWa = waCount > 0 ? db!.whatsappMessages[waCount - 1] : null;
 
   const handleSeed = async (presetId: 'shop' | 'freelance') => {
     setErr(null);
@@ -219,7 +217,7 @@ export function PulseView({
           </div>
         </div>
 
-        {/* 2 Crisp Real Cards: Your Records + WhatsApp Mode */}
+        {/* 2 Crisp Real Cards: Your Records + Invoices & Quotes */}
         <div className="pulse-streams is-two">
           <div className={`pulse-stream-card ${summary.count > 0 ? 'is-on' : ''}`}>
             <div className="pulse-stream-head">
@@ -229,7 +227,7 @@ export function PulseView({
                 title="Real Database"
                 lines={[
                   `${summary.count} saved entries in ${db?.storage?.label || 'DB'}.`,
-                  'Add/edit/mark-paid inside Records, upload CSV, or message via WhatsApp.',
+                  'Add/edit/mark-paid inside Records or upload any CSV.',
                   'Exact ₹ math runs deterministically — zero hallucinated numbers.',
                 ]}
                 align="right"
@@ -259,33 +257,29 @@ export function PulseView({
             </div>
           </div>
 
-          <div className={`pulse-stream-card ${waCount > 0 ? 'is-on' : ''}`}>
+          <div className="pulse-stream-card is-on">
             <div className="pulse-stream-head">
-              <span className={`pulse-stream-dot ${waCount > 0 ? 'is-on' : ''}`} />
-              <span className="section-label">WHATSAPP UPDATES</span>
+              <span className="pulse-stream-dot is-on" />
+              <span className="section-label">INVOICES &amp; QUOTES</span>
               <InfoTip
-                title="Skip the App Anytime"
+                title="Generate Real Files"
                 lines={[
-                  'Send a text ("Sold 6 lattes ₹1,200"), voice note, or bill photo on WhatsApp.',
-                  'Fast text entries save to the database using 0 LLM tokens.',
-                  'Voice notes transcribe via Saaras v4; bill photos read GST & total via gemma4.',
+                  'Turn overdue bills, supplier quotes, or customer complaints into ready replies.',
+                  'Exports real print-ready HTML invoices/statements and CSV comparisons.',
+                  'Exact Indian GST & margin math included.',
                 ]}
                 align="right"
               />
             </div>
-            {lastWa ? (
-              <p className="pulse-cam-empty" style={{ overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
-                <strong>{lastWa.direction === 'in' ? 'You:' : 'kili:'}</strong> {lastWa.text}
-              </p>
-            ) : (
-              <p className="pulse-cam-empty">Text sales, voice notes, or bill photos — updates your database in 1 second.</p>
-            )}
+            <p className="pulse-cam-empty">
+              Compare vendor quotes, draft overdue reminders, or build print-ready GST quotations in seconds.
+            </p>
             <div className="pulse-stream-btns">
-              <button type="button" className="pulse-pill-btn is-active" onClick={() => onGoTab('whatsapp')}>
-                Open WhatsApp ({waCount}) →
+              <button type="button" className="pulse-pill-btn is-active" onClick={() => onGoTab('business')}>
+                Open Invoices →
               </button>
-              <button type="button" className="pulse-pill-btn" onClick={() => onGoTab('business')}>
-                Invoices
+              <button type="button" className="pulse-pill-btn" onClick={() => onGoTab('records')}>
+                Recent Checks ({db?.scans?.length || 0})
               </button>
             </div>
           </div>
@@ -457,7 +451,7 @@ export function PulseView({
             <h3>Simple daily check for your shop or studio.</h3>
             <p>
               {summary.count === 0
-                ? 'Start by clicking Try Shop / Try Freelance above, uploading a CSV, or texting a sale inside WhatsApp.'
+                ? 'Start by clicking Try Shop / Try Freelance above, uploading a CSV, or adding your first sale inside Records.'
                 : `Hit Check Now — ${coachName} inspects all ${summary.count} saved entries in your database and tells you exactly what needs attention first.`}
             </p>
           </div>

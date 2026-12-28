@@ -37,7 +37,6 @@ import { handleBusinessAnalyze } from './businessApi.mjs';
 import { getStorageMode, handleDbRequest } from './db.mjs';
 import { handleJarvisRequest } from './jarvisApi.mjs';
 import { handlePulseScan } from './pulseApi.mjs';
-import { handleWhatsAppWebhook } from './whatsappApi.mjs';
 import { JOB_ROLE_PACKS, listRecentWorkspaceFiles, readWorkspaceFull } from './jobActions.mjs';
 import { clearMemory, forgetFact, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { clearAuditLog, getAuditLog } from './safetyNet.mjs';
@@ -1012,9 +1011,6 @@ export async function dispatchApi(req, res) {
   }
   if (url.pathname.startsWith('/api/db/')) {
     return handleDbRequest(req, res, url, readJson, sendJson);
-  }
-  if (url.pathname.startsWith('/api/whatsapp/')) {
-    return handleWhatsAppWebhook(req, res, url, getApiKey(req), readJson, sendJson);
   }
   if (url.pathname === '/api/pulse/scan' && req.method === 'POST') {
     const apiKey = getApiKey(req);

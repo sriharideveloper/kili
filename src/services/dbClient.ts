@@ -1,4 +1,3 @@
-import type { LanguageCode } from '../types';
 import { getSessionApiKey } from './sarvam';
 
 export interface DbRecord {
@@ -173,46 +172,6 @@ export async function dbReset(): Promise<DbState | null> {
   });
   if (!res.ok) return null;
   return (await res.json()) as DbState;
-}
-
-export async function sendWhatsAppBridge(payload: {
-  text?: string;
-  audioBase64?: string;
-  audioMime?: string;
-  imageBase64?: string;
-  language: LanguageCode;
-}): Promise<{ ok: boolean; reply: string; mode?: string; transcript?: string; savedRecord?: DbRecord | null }> {
-  const res = await fetch('/api/whatsapp/send', {
-    method: 'POST',
-    credentials: 'include',
-    headers: headers(),
-    body: JSON.stringify(payload),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    reply?: string;
-    mode?: string;
-    transcript?: string;
-    savedRecord?: DbRecord | null;
-    error?: string;
-  };
-  return {
-    ok: res.ok && Boolean(data.ok),
-    reply: data.reply || data.error || 'Could not process message.',
-    mode: data.mode,
-    transcript: data.transcript,
-    savedRecord: data.savedRecord,
-  };
-}
-
-export async function fetchWhatsAppStatus(): Promise<{ webhookPath: string; metaConfigured: boolean; simulatorReady: boolean }> {
-  try {
-    const res = await fetch('/api/whatsapp/status', { headers: headers(false) });
-    if (!res.ok) throw new Error('err');
-    return await res.json();
-  } catch {
-    return { webhookPath: '/api/whatsapp/webhook', metaConfigured: false, simulatorReady: true };
-  }
 }
 
 export interface AuthUser {
