@@ -523,8 +523,8 @@ export function DesktopAgentView({
             <label className="mini-select">
               <span>Model</span>
               <select value={modelSpeed} onChange={(e) => setModelSpeed(e.target.value as ModelSpeed)}>
-                <option value="fastest">Fast · 105B Conv</option>
-                <option value="deep">Deep · 105B</option>
+                <option value="fastest">Vision · Gemma 4</option>
+                <option value="deep">Deep · GLM 5.3 Flash</option>
               </select>
             </label>
             <label className="mini-select">

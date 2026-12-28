@@ -36,8 +36,8 @@ import {
 const SARVAM_BASE = 'https://api.sarvam.ai';
 
 export const SARVAM_PLANNER_PRESETS = {
-  fastest: { id: 'sarvam-105b-conversations', label: 'Fast · Sarvam 105B Conv', tier: 0 },
-  deep: { id: 'sarvam-105b', label: 'Deep · Sarvam 105B', tier: 1 },
+  fastest: { id: 'gemma4', label: 'Vision · Gemma 4', tier: 0 },
+  deep: { id: 'glm5.3-flash', label: 'Deep · GLM 5.3 Flash', tier: 1 },
 };
 
 const LANGUAGE_LABELS = {
@@ -712,15 +712,37 @@ export async function runSkydiveStep(apiKey, body) {
     );
 
   const planStart = Date.now();
-  const planRes = await callSarvamChat(apiKey, {
-    model: plannerModel,
+  // Send the ACTUAL screenshot to multimodal gemma4 so the planner SEES the screen (never blind text guesses!)
+  const useVisionPlanner = Boolean(imageBase64 && imageBase64.length > 200 && plannerModel === 'gemma4');
+  const userMessageContent = useVisionPlanner
+    ? [
+        { type: 'text', text: userText },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+      ]
+    : userText;
+
+  let planRes = await callSarvamChat(apiKey, {
+    model: useVisionPlanner ? 'gemma4' : plannerModel,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: userText },
+      { role: 'user', content: userMessageContent },
     ],
-    temperature: isReiterate ? 0.25 : 0.12,
-    maxTokens: needsBigTokens ? 2200 : 650,
+    temperature: isReiterate ? 0.25 : 0.15,
+    maxTokens: needsBigTokens ? 2400 : 800,
   });
+
+  // Fallback to glm5.3-flash if vision call ever fails
+  if (!planRes.ok && useVisionPlanner) {
+    planRes = await callSarvamChat(apiKey, {
+      model: 'glm5.3-flash',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userText },
+      ],
+      temperature: 0.2,
+      maxTokens: needsBigTokens ? 2400 : 800,
+    });
+  }
   const plannerLatencyMs = Date.now() - planStart;
 
   if (!planRes.ok) {
