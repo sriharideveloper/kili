@@ -1,5 +1,6 @@
 import type { LanguageCode } from '../types';
 import type { BusinessProfile } from './business';
+import { getActiveCompanyId } from './dbClient';
 import { getSessionApiKey } from './sarvam';
 
 export type PulseRecord = Record<string, string | number>;
@@ -178,7 +179,7 @@ export async function scanPulse(params: {
   deep: boolean;
   businessProfile: BusinessProfile;
 }): Promise<PulseScanResult> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-company-id': getActiveCompanyId() };
   const key = getSessionApiKey();
   if (key) headers['x-sarvam-key'] = key;
 

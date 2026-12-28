@@ -75,8 +75,33 @@ export interface DbState {
   };
 }
 
+const COMPANY_KEY = 'kili_active_company_v1';
+
+export function getActiveCompanyId(): string {
+  try {
+    return localStorage.getItem(COMPANY_KEY) || 'main';
+  } catch {
+    return 'main';
+  }
+}
+
+export function setActiveCompanyId(id: string): void {
+  try {
+    localStorage.setItem(COMPANY_KEY, id || 'main');
+  } catch {
+    // ignore
+  }
+}
+
+export interface CompanyInfo {
+  id: string;
+  name: string;
+  industry: string;
+  createdAt?: string;
+}
+
 function headers(json = true): Record<string, string> {
-  const h: Record<string, string> = {};
+  const h: Record<string, string> = { 'x-company-id': getActiveCompanyId() };
   if (json) h['Content-Type'] = 'application/json';
   const k = getSessionApiKey();
   if (k) h['x-sarvam-key'] = k;
@@ -249,4 +274,39 @@ export async function fetchQuota(): Promise<QuotaStatus | null> {
   } catch {
     return null;
   }
+}
+
+export async function fetchCompanies(): Promise<CompanyInfo[]> {
+  try {
+    const res = await fetch('/api/companies', { credentials: 'include' });
+    if (!res.ok) return [{ id: 'main', name: 'My Business', industry: 'SMB' }];
+    const data = (await res.json()) as { companies?: CompanyInfo[] };
+    return Array.isArray(data.companies) && data.companies.length > 0
+      ? data.companies
+      : [{ id: 'main', name: 'My Business', industry: 'SMB' }];
+  } catch {
+    return [{ id: 'main', name: 'My Business', industry: 'SMB' }];
+  }
+}
+
+export async function createCompany(name: string, industry = 'SMB'): Promise<CompanyInfo[] | null> {
+  const res = await fetch('/api/companies', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, industry }),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { companies?: CompanyInfo[] };
+  return data.companies || null;
+}
+
+export async function deleteCompany(id: string): Promise<CompanyInfo[] | null> {
+  const res = await fetch(`/api/companies/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { companies?: CompanyInfo[] };
+  return data.companies || null;
 }

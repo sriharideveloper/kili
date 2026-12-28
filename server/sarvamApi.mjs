@@ -34,6 +34,7 @@ import {
 } from './skydiveEngine.mjs';
 import { getAuthUser, getTenantId, handleAuthRequest } from './auth.mjs';
 import { handleBusinessAnalyze } from './businessApi.mjs';
+import { buildCompanyTenantId, handleCompaniesRequest, resolveCompanyId } from './companies.mjs';
 import { getStorageMode, handleDbRequest } from './db.mjs';
 import { handleJarvisRequest } from './jarvisApi.mjs';
 import { handlePulseScan } from './pulseApi.mjs';
@@ -971,6 +972,10 @@ export async function handleAgent(req, res) {
 
 export async function dispatchApi(req, res) {
   const url = new URL(req.url || '/', 'http://localhost');
+  // Never intercept non-API routes (SPA HTML, assets, SVG logo, manifest)
+  if (!url.pathname.startsWith('/api/')) {
+    return false;
+  }
   if (url.pathname === '/api/health' && req.method === 'GET') {
     await handleHealth(req, res);
     return true;
@@ -1001,6 +1006,12 @@ export async function dispatchApi(req, res) {
     sendJson(res, 200, await getUserQuota(authUser.id));
     return true;
   }
+
+  if (url.pathname.startsWith('/api/companies')) {
+    return handleCompaniesRequest(req, res, url, authUser.id, readJson, sendJson);
+  }
+
+  const scopedTenantId = buildCompanyTenantId(authUser.id, resolveCompanyId(req));
 
   // Enforce 10-day free Sarvam window + daily cap (bypassed automatically if user supplies x-sarvam-key)
   const meteredPaths = new Set([
@@ -1055,7 +1066,7 @@ export async function dispatchApi(req, res) {
     return true;
   }
   if (url.pathname.startsWith('/api/db/')) {
-    return handleDbRequest(req, res, url, readJson, sendJson);
+    return handleDbRequest(req, res, url, readJson, sendJson, scopedTenantId);
   }
   if (url.pathname === '/api/pulse/scan' && req.method === 'POST') {
     const apiKey = getApiKey(req);
@@ -1065,7 +1076,7 @@ export async function dispatchApi(req, res) {
     }
     try {
       const body = await readJson(req);
-      const out = await handlePulseScan({ apiKey, body, tenantId: getTenantId(req) });
+      const out = await handlePulseScan({ apiKey, body, tenantId: scopedTenantId });
       sendJson(res, out.status, out.payload);
     } catch (err) {
       sendJson(res, 502, { error: err instanceof Error ? err.message : 'Pulse scan error' });

@@ -9,7 +9,7 @@
  */
 import { Redis } from '@upstash/redis';
 
-const DEFAULT_TRIAL_END_ISO = '2027-01-07T18:29:59.000Z'; // 10 days from Dec 28, 2026 IST end-of-day
+const DEFAULT_TRIAL_END_ISO = '2027-01-07T13:30:00.000Z'; // 10 days from Dec 28, 2026
 const DEFAULT_DAILY_LIMIT = 15;
 
 const memQuota = new Map();

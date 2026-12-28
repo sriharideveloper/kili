@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BusinessDeskView } from './components/BusinessDeskView';
+import { CompanySwitcher } from './components/CompanySwitcher';
 import { DesktopAgentView } from './components/DesktopAgentView';
 import { FloatingCompanion } from './components/FloatingCompanion';
 import {
@@ -42,7 +43,18 @@ import {
   saveBusinessProfile,
   type BusinessProfile,
 } from './services/business';
-import { fetchAuthMe, fetchDbState, fetchQuota, type AuthMe, type DbState, type QuotaStatus } from './services/dbClient';
+import {
+  fetchAuthMe,
+  fetchCompanies,
+  fetchDbState,
+  fetchQuota,
+  getActiveCompanyId,
+  setActiveCompanyId,
+  type AuthMe,
+  type CompanyInfo,
+  type DbState,
+  type QuotaStatus,
+} from './services/dbClient';
 import {
   fetchAuditLog,
   sendJarvisMessage,
@@ -148,6 +160,8 @@ export default function App() {
   const [auth, setAuth] = useState<AuthMe>({ authenticated: false, user: null, googleClientId: null, emailProviderConfigured: false });
   const [authChecked, setAuthChecked] = useState(false);
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
+  const [companies, setCompanies] = useState<CompanyInfo[]>([{ id: 'main', name: 'My Business', industry: 'SMB' }]);
+  const [activeCompanyId, setActiveCompanyIdState] = useState<string>(() => getActiveCompanyId());
   const [trialInfo, setTrialInfo] = useState<{ active: boolean; daysLeft: number; dailyLimit: number }>({
     active: true,
     daysLeft: 10,
@@ -254,6 +268,15 @@ export default function App() {
     setAuth(me);
     setAuthChecked(true);
     if (me.authenticated) {
+      const comps = await fetchCompanies();
+      setCompanies(comps);
+      const current = getActiveCompanyId();
+      const valid = comps.find((c) => c.id === current) || comps[0];
+      if (valid) {
+        setActiveCompanyId(valid.id);
+        setActiveCompanyIdState(valid.id);
+        setBusinessProfile((prev) => ({ ...prev, name: valid.name, industry: valid.industry || prev.industry }));
+      }
       await refreshDb();
     } else {
       setDb(null);
@@ -741,7 +764,26 @@ export default function App() {
         <div className="brand">
           <KiliLogo size={24} />
           <span className="brand-name">kili</span>
-          <span className="brand-tag"><i />Pulse</span>
+          <CompanySwitcher
+            companies={companies}
+            activeId={activeCompanyId}
+            onSelect={(c) => {
+              setActiveCompanyId(c.id);
+              setActiveCompanyIdState(c.id);
+              setBusinessProfile((prev) => ({ ...prev, name: c.name, industry: c.industry || prev.industry }));
+              void refreshDb();
+            }}
+            onListChange={(list, nextId) => {
+              setCompanies(list);
+              if (nextId) {
+                const target = list.find((c) => c.id === nextId) || list[0];
+                setActiveCompanyId(target.id);
+                setActiveCompanyIdState(target.id);
+                setBusinessProfile((prev) => ({ ...prev, name: target.name, industry: target.industry || prev.industry }));
+                void refreshDb();
+              }
+            }}
+          />
         </div>
 
         <nav className="nav-tabs" aria-label="Workspace views">

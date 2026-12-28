@@ -421,8 +421,8 @@ export async function resetDb(tenantId = 'default') {
   return getDbState(tenantId);
 }
 
-export async function handleDbRequest(req, res, url, readJson, sendJson) {
-  const tenantId = getTenantId(req);
+export async function handleDbRequest(req, res, url, readJson, sendJson, tenantIdOverride = null) {
+  const tenantId = tenantIdOverride || getTenantId(req);
   try {
     if (url.pathname === '/api/db/state' && req.method === 'GET') {
       sendJson(res, 200, await getDbState(tenantId));

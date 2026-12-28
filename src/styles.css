@@ -134,6 +134,46 @@ a { color: inherit; }
   gap: 8px;
 }
 
+.comp-wrap { position: relative; }
+.comp-trigger {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px;
+  border: 1px solid var(--hair); background: var(--off); color: var(--ink);
+  font-size: 11.5px; font-weight: 600; max-width: 158px; transition: border-color 0.14s;
+}
+.comp-trigger:hover { border-color: var(--ink); }
+.comp-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+.comp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comp-caret { font-size: 10px; opacity: 0.55; flex-shrink: 0; }
+.comp-menu {
+  position: absolute; top: 34px; left: 0; z-index: 50; width: 256px;
+  border: 1px solid var(--ink); background: var(--bg);
+  box-shadow: 0 22px 44px -20px rgba(11, 11, 12, 0.35);
+  display: flex; flex-direction: column;
+}
+.comp-menu-head {
+  padding: 9px 11px; border-bottom: 1px solid var(--hair); background: var(--off);
+  display: flex; align-items: center; justify-content: space-between;
+  font-family: var(--mono); font-size: 9.5px; color: var(--i60);
+}
+.comp-menu-head small { font-size: 9px; color: var(--green); }
+.comp-list { margin: 0; padding: 0; list-style: none; max-height: 210px; overflow-y: auto; }
+.comp-row {
+  display: flex; align-items: center; gap: 6px; padding: 8px 11px;
+  border-bottom: 1px solid var(--line);
+}
+.comp-row.is-active { background: var(--green-soft); }
+.comp-pick { flex: 1; min-width: 0; text-align: left; }
+.comp-pick strong { display: block; font-size: 12.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comp-pick small { display: block; font-size: 10.5px; color: var(--i50); }
+.comp-new-btn {
+  padding: 9px 11px; text-align: left; font-family: var(--mono); font-size: 11px;
+  font-weight: 700; color: var(--green); background: var(--bg);
+}
+.comp-new-btn:hover { background: var(--off); }
+.comp-add-form { padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--off); }
+.comp-add-form .field-input { padding: 6px 8px; font-size: 12px; }
+.comp-add-btns { display: flex; justify-content: flex-end; gap: 6px; }
+
 .kili-logo-mark {
   color: var(--ink);
   display: block;
