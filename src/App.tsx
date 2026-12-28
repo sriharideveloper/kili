@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BusinessDeskView } from './components/BusinessDeskView';
 import { DesktopAgentView } from './components/DesktopAgentView';
 import { FloatingCompanion } from './components/FloatingCompanion';
 import {
@@ -32,6 +33,11 @@ import { useCameraPresence } from './hooks/useCameraPresence';
 import { useLiveVoice } from './hooks/useLiveVoice';
 import { useSimliAvatar } from './hooks/useSimliAvatar';
 import {
+  loadBusinessProfile,
+  saveBusinessProfile,
+  type BusinessProfile,
+} from './services/business';
+import {
   fetchAuditLog,
   sendJarvisMessage,
   submitShellApproval,
@@ -63,7 +69,7 @@ import {
 import { emergencyStop, fetchSkydiveHealth, type CompiledPlaybook, type SkydiveMode } from './services/skydive';
 import type { CoachMessage, LanguageCode } from './types';
 
-type ActiveTab = 'companion' | 'desktop' | 'workspace';
+type ActiveTab = 'business' | 'companion' | 'workspace' | 'desktop';
 
 interface FeedItem {
   id: string;
@@ -130,7 +136,8 @@ function formatMMSS(sec: number): string {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('companion');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('business');
+  const [businessProfile, setBusinessProfile] = useState<BusinessProfile>(() => loadBusinessProfile());
   const [coach, setCoach] = useState<CoachProfile>(() => loadCoachProfile());
   const [language, setLanguage] = useState<LanguageCode>('en-IN');
   const [muted, setMuted] = useState(false);
@@ -202,6 +209,7 @@ export default function App() {
   const level = Math.floor(stats.xp / 100) + 1;
 
   useEffect(() => saveCoachProfile(coach), [coach]);
+  useEffect(() => saveBusinessProfile(businessProfile), [businessProfile]);
   useEffect(() => saveSimliSettings(simliSettings), [simliSettings]);
   useEffect(() => {
     try { localStorage.setItem(STATS_KEY, JSON.stringify(stats)); } catch { /* ignore */ }
@@ -648,14 +656,15 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <span className="brand-name">kili</span>
-          <span className="brand-tag"><i />Open Skydive</span>
+          <span className="brand-tag"><i />Business</span>
         </div>
 
         <nav className="nav-tabs" aria-label="Workspace views">
           {([
-            { id: 'companion', label: 'Companion' },
-            { id: 'desktop', label: 'Desktop' },
+            { id: 'business', label: 'Business Desk' },
+            { id: 'companion', label: 'Chief of Staff' },
             { id: 'workspace', label: 'Workspace' },
+            { id: 'desktop', label: 'Screen Guide' },
           ] as const).map((tab) => (
             <button
               key={tab.id}
@@ -772,6 +781,45 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="main-stage">
+        {activeTab === 'business' && (
+          <BusinessDeskView
+            profile={businessProfile}
+            onUpdateProfile={setBusinessProfile}
+            language={language}
+            coachName={coach.name}
+            coachGender={coach.gender}
+            visualMode={coach.visualMode}
+            mood={mood}
+            speaking={speaking}
+            listening={liveState === 'listening' || liveState === 'paused_tts'}
+            hearing={liveState === 'hearing'}
+            micLevel={micLevel}
+            screenActive={screenActive}
+            videoStream={simli.mediaStream}
+            lipSyncState={simli.status}
+            simliIsLive={simli.isLive}
+            simliStatus={simli.status}
+            simliError={simli.error}
+            liveMicEnabled={liveMicEnabled}
+            pipOpen={Boolean(pipWindow && !pipWindow.closed)}
+            caption={caption}
+            onSpeak={(text) => void speak(text)}
+            onToggleLipSync={handleLipSyncClick}
+            onTogglePopOut={() => void togglePopOutPiP()}
+            onToggleMic={() => {
+              unlockVoiceAudio();
+              setLiveMicEnabled((v) => !v);
+            }}
+            onSwapGender={() => handleSwapGender()}
+            onToggleVisualMode={toggleVisualMode}
+            onAwardXp={awardXp}
+            onOpenFollowUp={(followPrompt) => {
+              setActiveTab('companion');
+              void sendPrompt(followPrompt);
+            }}
+          />
+        )}
+
         {activeTab === 'companion' && (
           <div className="companion-grid">
             {/* Left Stage — Talking Simli Avatar + Capsule Controls */}

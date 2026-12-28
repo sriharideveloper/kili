@@ -32,6 +32,7 @@ import {
   runSkydiveStep,
   SARVAM_PLANNER_PRESETS,
 } from './skydiveEngine.mjs';
+import { handleBusinessAnalyze } from './businessApi.mjs';
 import { handleJarvisRequest } from './jarvisApi.mjs';
 import { JOB_ROLE_PACKS, listRecentWorkspaceFiles, readWorkspaceFull } from './jobActions.mjs';
 import { clearMemory, forgetFact, getMemoryContext, rememberFact } from './memoryStore.mjs';
@@ -983,6 +984,21 @@ export async function dispatchApi(req, res) {
       sendJson(res, out.status, out.payload);
     } catch (err) {
       sendJson(res, 502, { error: err instanceof Error ? err.message : 'Simli token error' });
+    }
+    return true;
+  }
+  if (url.pathname === '/api/business/analyze' && req.method === 'POST') {
+    const apiKey = getApiKey(req);
+    if (!apiKey) {
+      sendJson(res, 503, { error: 'SARVAM_API_KEY not configured — paste it in Studio or .env.' });
+      return true;
+    }
+    try {
+      const body = await readJson(req);
+      const out = await handleBusinessAnalyze({ apiKey, body });
+      sendJson(res, out.status, out.payload);
+    } catch (err) {
+      sendJson(res, 502, { error: err instanceof Error ? err.message : 'Business analyze error' });
     }
     return true;
   }
