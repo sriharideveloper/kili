@@ -47,6 +47,9 @@ const MIME = {
 const PORT = Number(process.env.PORT || 4173);
 
 const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   try {
     const handled = await dispatchApi(req, res);
     if (handled) return;

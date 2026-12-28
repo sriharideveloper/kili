@@ -128,8 +128,58 @@ function setSessionCookie(res, token) {
   );
 }
 
+const otpAttempts = new Map(); // email -> count
+const otpSends = new Map(); // email -> count
+
+async function checkOtpSendLimit(email) {
+  const r = getAuthRedis();
+  if (r) {
+    try {
+      const n = Number(await r.incr(`kili_otp_send:${email}`));
+      if (n === 1) await r.expire(`kili_otp_send:${email}`, 600);
+      return n <= 5;
+    } catch {
+      // fall through
+    }
+  }
+  const n = Number(otpSends.get(email) || 0) + 1;
+  otpSends.set(email, n);
+  return n <= 5;
+}
+
+async function recordFailedOtp(email) {
+  const r = getAuthRedis();
+  if (r) {
+    try {
+      const n = Number(await r.incr(`kili_otp_fail:${email}`));
+      if (n === 1) await r.expire(`kili_otp_fail:${email}`, 600);
+      if (n >= 5) await r.del(`kili_otp:${email}`);
+      return n;
+    } catch {
+      // fall through
+    }
+  }
+  const n = Number(otpAttempts.get(email) || 0) + 1;
+  otpAttempts.set(email, n);
+  if (n >= 5) otpStore.delete(email);
+  return n;
+}
+
+async function clearOtpFailures(email) {
+  otpAttempts.delete(email);
+  const r = getAuthRedis();
+  if (r) {
+    try {
+      await r.del(`kili_otp_fail:${email}`);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function clearSessionCookie(res) {
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  const secure = process.env.VERCEL ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
 }
 
 async function sendOtpEmail(email, code) {
@@ -172,15 +222,24 @@ export async function handleAuthRequest(req, res, url, readJson, sendJson) {
       sendJson(res, 400, { error: 'Enter a valid email address.' });
       return true;
     }
+    if (!(await checkOtpSendLimit(email))) {
+      sendJson(res, 429, { error: 'Too many codes requested. Please wait 10 minutes.' });
+      return true;
+    }
     const code = String(crypto.randomInt(100000, 999999));
     await saveOtp(email, code);
+    await clearOtpFailures(email);
     const sent = await sendOtpEmail(email, code);
+    if (!sent && process.env.VERCEL && process.env.RESEND_API_KEY) {
+      sendJson(res, 502, { error: 'Could not deliver sign-in email right now. Please try Google Sign-In or retry shortly.' });
+      return true;
+    }
     sendJson(res, 200, {
       ok: true,
       email,
       sentByEmail: sent,
-      // When no mail provider is configured, surface code cleanly so one-tap sign-in works everywhere
-      demoCode: sent ? undefined : code,
+      // Local open-source dev without RESEND_API_KEY only — NEVER expose demoCode in Vercel prod
+      demoCode: sent || process.env.VERCEL ? undefined : code,
     });
     return true;
   }
@@ -193,9 +252,13 @@ export async function handleAuthRequest(req, res, url, readJson, sendJson) {
     const name = String(body.name || '').trim().slice(0, 48);
     const valid = await consumeOtp(email, code);
     if (!valid) {
-      sendJson(res, 401, { error: 'Invalid or expired code.' });
+      const fails = await recordFailedOtp(email);
+      sendJson(res, fails >= 5 ? 429 : 401, {
+        error: fails >= 5 ? 'Too many wrong codes. Please request a new code.' : 'Invalid or expired code.',
+      });
       return true;
     }
+    await clearOtpFailures(email);
     const user = { id: userIdFromEmail(email), email, name: name || email.split('@')[0], provider: 'email' };
     const token = createSessionToken(user);
     setSessionCookie(res, token);

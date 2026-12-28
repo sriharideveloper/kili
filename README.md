@@ -1,25 +1,48 @@
-# kili · Pulse — Live Operations Brain for Indian SMBs & Freelancers (BYOK)
+# kili — AI Business Chief of Staff for Indian SMBs & Freelancers
 
-An ultra-simple, local-first **Live Operations Brain** for Indian medium/small businesses & freelancers — fuse your **Company Records (CSV/ledger)** + **Shop Camera / CCTV (`Clef 27B` + `gemma4`)** + **Voice (`Saaras v4` + `Bulbul v3` + Simli lip-sync)**. Just ask *"How's my shop today?"* — **kili** finds every leak, ranks flaws by exact ₹ impact, and gives 1-click **WhatsApp / Gmail** fixes.
+**Live App:** [https://kili-seven.vercel.app](https://kili-seven.vercel.app) · **Track:** *Save More Money (Resolution 03)* / *Open Initiative*
 
-## Features
-- **Flagship `Pulse` (Live 3-Stream Brain)** — drop any `.csv` ledger/freelance tracker (or click **Shop** / **Freelance** live presets), turn on your **Live Shop Camera / CCTV** (or upload a photo), and ask one plain-English/Indian-language question.
-- **Deterministic ₹ Math + Zero Hallucinations** — Node.js computes exact overdue receivables, low-margin SKUs, waste/shrinkage, and freelance scope creep *before* calling the LLM.
-- **Multimodal Shop-Floor Radar** — **`Clef 27B`** detects `peak_busy / steady_normal / empty_slow / issue_detected` with calibrated attention probabilities; **`gemma4`** reads queues, clutter, shelves, or safety hazards.
-- **Flagship `Business Desk`** — turn messy overdue invoices, supplier quotes, GST bills, or angry customer complaints into calibrated risk scores, exact ₹/GST math tables, ready-to-send **WhatsApp / Gmail drafts**, and **real downloadable HTML (print-to-PDF) invoices, quotes & CSV spreadsheets**.
-- **6 Real Sarvam Models in One Workflow** — **`Sarvam Prism`** (~300ms calibrated category/urgency/₹-risk/churn triage), **`Clef 27B`** multimodal bill/screenshot red-flag detection, **`gemma4`** OCR extraction, **`glm5.3-flash`** (fast default) / **`deepseekv4.1-flash-1214`** (deep negotiation math), **`Bulbul v3`** TTS, and **`Saaras v4`** STT.
-- **4 One-Click Indian SMB Demo Cases** — Overdue B2B Payment (`₹1,85,000`), Packaging Vendor Quote Comparison (MOQ/Freight/GST), Angry D2C Refund & Review Threat, and 120-Unit Corporate Gift Quote.
-- **Persistent Business Profile** — stores your business name, industry, reply tone, and GST/payment/refund policies so every draft & invoice stays on-policy.
-- **Round Talking Avatar Orb / Minimal Aura Halo** — switch anytime between a circular talking portrait (with **Simli real-time WebRTC hyperreal lip-sync**, defaults **Lina** & **Mateo**) or a distraction-free **kinetic emerald Aura/Halo orb**.
-- **Auto Pop-Out Floating Capsule** — uses Chrome/Edge `Document Picture-in-Picture` so your Chief of Staff floats beside Gmail, WhatsApp Web, Tally, or Excel (toggleable anytime).
-- **Chief of Staff Chat & `Workspace`** — multi-step ReAct agent with **warm persistent PowerShell worker**, live file/code execution, explicit browser routing (`Chrome`/`Brave`/`Edge`), IDE launching, saved invoices/CSVs/playbooks, and **`Screen Guide`** optional helper.
-- **Built-In Safety Net** — risk-classified shell commands, **in-chat Approval Cards** (`Approve & Run` / `Cancel`), `Strict Ask` toggle, hard-blocked secrets/destructive paths, and timed **Action Audit Log**.
-- **19 Indian & World Languages** — all **11 Indian languages** natively via **`Bulbul v3` + `Saaras v4`** (`en-IN`, `hi-IN`, `ml-IN`, `ta-IN`, `te-IN`, `kn-IN`, `bn-IN`, `mr-IN`, `gu-IN`, `pa-IN`, `od-IN`) plus **8 World languages** (`en-US`, `es-ES`, `fr-FR`, `de-DE`, `ja-JP`, `ko-KR`, `pt-BR`, `ar-SA`).
-- **Sleek Youthful Voices** — defaults to **`Ritu`** (female) & **`Aditya`** (male) from verified `Bulbul v3` speakers.
+A calm, zero-clutter **AI Chief of Staff** for Indian shop owners, D2C founders, agencies, and freelancers. Built on **Sarvam AI** in **11 native Indian languages**, styled in an architectural light aesthetic, with **real Upstash Redis persistence**, **multi-company isolation**, and **strict BYOK support**.
 
-## Quick Start (BYOK — 60 Seconds)
+---
 
-**Requirements:** Node.js `20.9+` (Python + Pillow optional for native Win32 helpers).
+## What It Does
+- **Pulse (Daily Health Check):** Ask *"How's my shop today?"* or *"Who owes me money?"* — deterministic Node.js math checks every row *before* calling the LLM, then ranks concrete leaks by exact **₹ impact** with 1-click **Mark Fixed**, **Copy WA**, **WhatsApp Share (`wa.me`)**, and **Gmail Draft** buttons.
+- **Records (Real Database):** Full persistent CRUD ledger backed by **Upstash Redis** (or atomic local `.kili_db.json` for zero-setup open-source runs). Upload CSVs, load editable Shop / Freelance samples, mark overdue bills **Paid**, and track **₹ Recovered** + scan history.
+- **Multi-Company Under One Account:** Manage up to **10 isolated companies** from the header dropdown (separate DB partition per company, shared daily account quota).
+- **Invoices & Quotes:** 4 one-click Indian SMB workflows (overdue B2B chasing, 2-vendor quote comparison with MOQ/freight/GST, D2C refund/review protection, corporate bulk quote) generating real **print-ready HTML/PDF quotations** and **CSV spreadsheets**.
+- **Assistant & Voice (11 Indian Languages):** Crisp spoken executive briefs via **`Bulbul v3`**, hands-free **`Saaras v4`** voice input, optional **Simli WebRTC** talking avatar (**100% BYOK**), and minimalist **Aura/Halo** orb mode.
+- **Token-Efficient by Design:**
+  - **SHA-256 fingerprint cache:** repeat unchanged Pulse scans return in **~6ms using 0 tokens**.
+  - **Flagged-row digest:** sends only deterministic anomalies + compact flagged rows (not raw CSV dumps).
+- **Simple, Honest UX:** Technical details (DB store, tokens saved, model latencies, Sarvam Prism confidence %) live neatly inside clickable **`(i)`** info popovers so non-tech business owners only see what matters.
+
+---
+
+## Sarvam AI Stack Used
+| Sarvam Product | Role inside `kili` |
+|---|---|
+| **Sarvam Prism** | Calibrated Decisions API (`healthPct`, `bleedRiskPct`, `urgencyPct`, `topFocus`) |
+| **Token Factory (`glm5.3-flash`, `deepseekv4.1-flash-1214`, `gemma4`)** | Fast ₹/GST analysis, deep negotiation math, bill/document OCR & Assistant reasoning |
+| **Sarvam 105B (`sarvam-105b-conversations`)** | Low-latency conversational follow-ups |
+| **Bulbul (`bulbul:v3`)** | Natural Indian-language voice briefings (defaults: `Ritu` & `Aditya`) |
+| **Saaras (`saaras:v4`)** | Hands-free codemix speech-to-text across Indian languages |
+
+**11 Native Indian Languages:** `en-IN`, `hi-IN`, `ml-IN`, `ta-IN`, `te-IN`, `kn-IN`, `bn-IN`, `mr-IN`, `gu-IN`, `pa-IN`, `od-IN` (+ 8 World languages via browser fallback).
+
+---
+
+## Security & Free Launch Policy
+- **Mandatory Login Gate:** Logged-out visitors land on the public landing page. Every private API route (`/api/db/*`, `/api/companies`, `/api/quota`, `/api/pulse/scan`, `/api/business/analyze`, `/api/jarvis`, `/api/tts`, `/api/stt`) enforces **HTTP 401** without a valid HMAC-SHA256 `HttpOnly` session cookie.
+- **10-Day Free Sarvam Window + Daily Cap:** Hosted free Sarvam usage is capped at **15 AI checks / day / account** (tracked atomically in Upstash Redis) for the 10-day launch window (ends `2027-01-07T13:30:00Z`), then switches to **100% BYOK**.
+- **Unlimited BYOK:** Users supplying their own `x-sarvam-key` header bypass both the daily cap and launch window.
+- **Simli = 100% BYOK:** Server never shares a hosted `SIMLI_API_KEY`; video lip-sync strictly requires the user's own key.
+- **OTP Hardening:** Email codes live in Upstash Redis (10-min TTL) with **send rate limiting** and **5-attempt brute-force lockout**. Zero secrets committed to git.
+
+---
+
+## Quick Start (Open Source / Local BYOK — 60 Seconds)
+**Requirements:** Node.js `20.9+`
 
 **Windows PowerShell 5.1:**
 ```powershell
@@ -32,16 +55,10 @@ git clone https://github.com/sriharideveloper/kili && cd kili && npm install && 
 ```
 
 Open **http://localhost:4173**.
-- If no `.env` key is detected, **kili** automatically opens a clean **BYOK Setup Wizard** — paste your **`SARVAM_API_KEY`** (and optional **`SIMLI_API_KEY`**) directly in the browser!
-- Or copy `.env.example` → `.env` for persistent server-side keys (never commit `.env`).
+- Copy [`.env.example`](.env.example) → `.env` to add your own `SARVAM_API_KEY` (and optional `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `GOOGLE_CLIENT_ID`, `RESEND_API_KEY`), OR paste keys inside Studio.
+- Without Upstash env vars, `kili` automatically persists locally to `agent_workspace/.kili_db.json`.
 
-## Security & Keys
-- API keys never get baked into source code or git.
-- `SIMLI_API_KEY` stays server-side via `POST /api/simli-token` (or session BYOK header).
-- All mutating/destructive shell commands require explicit user approval; `.env` reads and catastrophic system commands are hard-blocked.
-- Press **`Esc`** anytime (or click **`Kill All`** inside **Safety**) to halt running workers and desktop control instantly.
+---
 
-## Installing Without Windows Smart App Control / SmartScreen Warnings
-Unsigned `.exe` installers (PyInstaller / Electron / Tauri) get flagged by Windows SmartScreen and Smart App Control until signed with a paid OV/EV code-signing certificate (e.g., **Azure Trusted Signing**). To let **anyone** install & use `kili` cleanly with **zero warnings**:
-1. **1-Click PWA Install (Hosted, Zero Warnings):** Open [kili-seven.vercel.app](https://kili-seven.vercel.app) in Chrome/Edge → click **`Install App`** (adds kili to your Desktop/Start Menu/Dock, auto-updates, BYOK). Works immediately with **Browser Screen Share** (`getDisplayMedia`).
-2. **Signed Open-Source Local Runtime (Full Win32 Control):** Run directly on the officially signed `Node.js` binary (`npm install && npm start`). Because it runs readable `.mjs` scripts under signed `node.exe`, **Smart App Control does not flag an unknown executable.**
+## Tech Stack
+React 19 · TypeScript · Vite 6 · Node.js ESM API · **Sarvam AI** · **Upstash Redis (`@upstash/redis`)** · **Google OAuth One-Tap** · **Resend** · **Simli WebRTC (BYOK)** · Vercel Serverless
