@@ -8,6 +8,7 @@ import {
 } from '../services/dbClient';
 import { CloseIcon } from './Icons';
 import { InfoTip } from './InfoTip';
+import { KiliLogo } from './KiliLogo';
 
 interface LoginModalProps {
   auth: AuthMe;
@@ -114,6 +115,7 @@ export function LoginModal({ auth, onClose, onSignedIn }: LoginModalProps) {
       <div className="modal-panel login-modal" role="dialog" aria-modal="true" aria-label="Sign in" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <div className="simple-title-row">
+            <KiliLogo size={22} />
             <h2>{auth.authenticated ? 'Your Account' : 'Sign in to kili'}</h2>
             <InfoTip
               title="Private Per-Business Data"

@@ -131,7 +131,13 @@ a { color: inherit; }
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.kili-logo-mark {
+  color: var(--ink);
+  display: block;
+  flex-shrink: 0;
 }
 
 .brand-name {

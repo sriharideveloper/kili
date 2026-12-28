@@ -15,6 +15,7 @@ import {
   VolumeOnIcon,
 } from './components/Icons';
 import { JarvisAvatar } from './components/JarvisAvatar';
+import { KiliLogo } from './components/KiliLogo';
 import { LoginModal } from './components/LoginModal';
 import { PulseView } from './components/PulseView';
 import { RecordsView } from './components/RecordsView';
@@ -677,6 +678,7 @@ export default function App() {
       {/* Architectural White Header */}
       <header className="topbar">
         <div className="brand">
+          <KiliLogo size={24} />
           <span className="brand-name">kili</span>
           <span className="brand-tag"><i />Pulse</span>
         </div>
