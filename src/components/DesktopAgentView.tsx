@@ -617,6 +617,17 @@ export function DesktopAgentView({
           </div>
         </form>
         {errorMsg && <p className="micro-error">{errorMsg}</p>}
+        {!desktopAvailable && (
+          <div className="rail-card" style={{ gap: 6 }}>
+            <span className="section-label">FULL WINDOWS CONTROL (NO .EXE FLAGGING)</span>
+            <p className="trace-empty" style={{ margin: 0 }}>
+              Browser Share works instantly here. For full Win32 pointer, shell &amp; MS Paint without Smart App Control warnings, run via signed Node.js:
+            </p>
+            <code className="shell-cmd" style={{ fontSize: 10 }}>
+              git clone https://github.com/sriharideveloper/kili &amp;&amp; cd kili &amp;&amp; npm install &amp;&amp; npm start
+            </code>
+          </div>
+        )}
 
         {/* Step Trace Timeline */}
         <div className="trace-card">

@@ -33,3 +33,8 @@ Open **http://localhost:4173**.
 - `SIMLI_API_KEY` stays server-side via `POST /api/simli-token` (or session BYOK header).
 - All mutating/destructive shell commands require explicit user approval; `.env` reads and catastrophic system commands are hard-blocked.
 - Press **`Esc`** anytime (or click **`Kill All`** inside **Safety**) to halt running workers and desktop control instantly.
+
+## Installing Without Windows Smart App Control / SmartScreen Warnings
+Unsigned `.exe` installers (PyInstaller / Electron / Tauri) get flagged by Windows SmartScreen and Smart App Control until signed with a paid OV/EV code-signing certificate (e.g., **Azure Trusted Signing**). To let **anyone** install & use `kili` cleanly with **zero warnings**:
+1. **1-Click PWA Install (Hosted, Zero Warnings):** Open [kili-seven.vercel.app](https://kili-seven.vercel.app) in Chrome/Edge → click **`Install App`** (adds kili to your Desktop/Start Menu/Dock, auto-updates, BYOK). Works immediately with **Browser Screen Share** (`getDisplayMedia`).
+2. **Signed Open-Source Local Runtime (Full Win32 Control):** Run directly on the officially signed `Node.js` binary (`npm install && npm start`). Because it runs readable `.mjs` scripts under signed `node.exe`, **Smart App Control does not flag an unknown executable.**

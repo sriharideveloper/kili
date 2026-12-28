@@ -139,6 +139,7 @@ export default function App() {
   const [autoScreen, setAutoScreen] = useState(true);
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> } | null>(null);
 
   const [serverReady, setServerReady] = useState(false);
   const [byokWizardOpen, setByokWizardOpen] = useState(false);
@@ -243,6 +244,15 @@ export default function App() {
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [feed.length, thinking]);
+
+  useEffect(() => {
+    const onInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as unknown as { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> });
+    };
+    window.addEventListener('beforeinstallprompt', onInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onInstall);
+  }, []);
 
   const refreshAudit = useCallback(async () => {
     setAuditLog(await fetchAuditLog());
@@ -657,6 +667,19 @@ export default function App() {
               {simli.isLive ? 'Lip-Sync' : 'Simli'}
             </span>
           </div>
+
+          {installPrompt && (
+            <button
+              type="button"
+              className="svc-pill is-ok"
+              onClick={() => {
+                void installPrompt.prompt().then(() => setInstallPrompt(null));
+              }}
+              title="Install kili as a standalone app (zero SmartScreen warnings)"
+            >
+              Install App
+            </button>
+          )}
 
           <button
             type="button"
