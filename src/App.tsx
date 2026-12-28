@@ -16,7 +16,9 @@ import {
 } from './components/Icons';
 import { JarvisAvatar } from './components/JarvisAvatar';
 import { PulseView } from './components/PulseView';
+import { RecordsView } from './components/RecordsView';
 import { RichAnswer } from './components/RichAnswer';
+import { WhatsAppView } from './components/WhatsAppView';
 import { WorkspaceView } from './components/WorkspaceView';
 import {
   AVATAR_MAP,
@@ -38,6 +40,7 @@ import {
   saveBusinessProfile,
   type BusinessProfile,
 } from './services/business';
+import { fetchDbState, type DbState } from './services/dbClient';
 import {
   fetchAuditLog,
   sendJarvisMessage,
@@ -70,7 +73,7 @@ import {
 import { emergencyStop, fetchSkydiveHealth, type CompiledPlaybook, type SkydiveMode } from './services/skydive';
 import type { CoachMessage, LanguageCode } from './types';
 
-type ActiveTab = 'pulse' | 'business' | 'companion' | 'workspace' | 'desktop';
+type ActiveTab = 'pulse' | 'records' | 'whatsapp' | 'business' | 'companion' | 'workspace' | 'desktop';
 
 interface FeedItem {
   id: string;
@@ -139,6 +142,7 @@ function formatMMSS(sec: number): string {
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('pulse');
   const [businessProfile, setBusinessProfile] = useState<BusinessProfile>(() => loadBusinessProfile());
+  const [db, setDb] = useState<DbState | null>(null);
   const [coach, setCoach] = useState<CoachProfile>(() => loadCoachProfile());
   const [language, setLanguage] = useState<LanguageCode>('en-IN');
   const [muted, setMuted] = useState(false);
@@ -227,6 +231,15 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(FEED_KEY, JSON.stringify(feed.slice(-40))); } catch { /* ignore */ }
   }, [feed]);
+
+  const refreshDb = useCallback(async () => {
+    const state = await fetchDbState();
+    if (state) setDb(state);
+  }, []);
+
+  useEffect(() => {
+    void refreshDb();
+  }, [refreshDb]);
 
   useEffect(() => {
     void fetchServerStatus().then((st) => {
@@ -663,10 +676,10 @@ export default function App() {
         <nav className="nav-tabs" aria-label="Workspace views">
           {([
             { id: 'pulse', label: 'Pulse' },
-            { id: 'business', label: 'Business Desk' },
-            { id: 'companion', label: 'Chief of Staff' },
-            { id: 'workspace', label: 'Workspace' },
-            { id: 'desktop', label: 'Screen Guide' },
+            { id: 'records', label: 'Records' },
+            { id: 'whatsapp', label: 'WhatsApp' },
+            { id: 'business', label: 'Invoices' },
+            { id: 'companion', label: 'Assistant' },
           ] as const).map((tab) => (
             <button
               key={tab.id}
@@ -675,7 +688,7 @@ export default function App() {
               onClick={() => setActiveTab(tab.id)}
             >
               {tab.label}
-              {tab.id === 'desktop' && desktopRunning && <span className="tab-live-dot" />}
+              {tab.id === 'business' && desktopRunning && <span className="tab-live-dot" />}
             </button>
           ))}
         </nav>
@@ -785,8 +798,9 @@ export default function App() {
       <main className="main-stage">
         {activeTab === 'pulse' && (
           <PulseView
+            db={db}
+            onRefreshDb={refreshDb}
             profile={businessProfile}
-            onUpdateProfile={setBusinessProfile}
             language={language}
             coachName={coach.name}
             coachGender={coach.gender}
@@ -821,7 +835,24 @@ export default function App() {
             onSwapGender={() => handleSwapGender()}
             onToggleVisualMode={toggleVisualMode}
             onAwardXp={awardXp}
-            onOpenBusinessDesk={() => setActiveTab('business')}
+            onGoTab={(t) => setActiveTab(t)}
+          />
+        )}
+
+        {activeTab === 'records' && (
+          <RecordsView
+            db={db}
+            onRefresh={refreshDb}
+            onGoPulse={() => setActiveTab('pulse')}
+          />
+        )}
+
+        {activeTab === 'whatsapp' && (
+          <WhatsAppView
+            db={db}
+            language={language}
+            onRefresh={refreshDb}
+            onSpeak={(text) => void speak(text)}
           />
         )}
 

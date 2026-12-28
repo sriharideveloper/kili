@@ -5,6 +5,7 @@ import { getSessionApiKey } from './sarvam';
 export type PulseRecord = Record<string, string | number>;
 
 export interface PulseFlaw {
+  key?: string;
   title: string;
   stream: 'RECORDS' | 'CASHFLOW' | 'MARGIN' | 'CCTV' | 'SCOPE' | string;
   severity: 'HIGH' | 'MED' | 'LOW' | string;
@@ -49,6 +50,10 @@ export interface PulseScanResult {
   } | null;
   camObservation: string | null;
   hasCamera: boolean;
+  cached?: boolean;
+  tokensSaved?: number;
+  promptTokens?: number;
+  completionTokens?: number;
   model?: string;
   latencyMs?: number;
   error?: string;
@@ -223,6 +228,10 @@ export async function scanPulse(params: {
       camClef: data.camClef || null,
       camObservation: data.camObservation || null,
       hasCamera: Boolean(data.hasCamera),
+      cached: Boolean(data.cached),
+      tokensSaved: data.tokensSaved,
+      promptTokens: data.promptTokens,
+      completionTokens: data.completionTokens,
       model: data.model,
       latencyMs: data.latencyMs,
     };
