@@ -162,18 +162,6 @@ export function DesktopAgentView({
     return canvas.toDataURL('image/jpeg', 0.78).split(',')[1] || undefined;
   }, []);
 
-  const handleStartNativeCapture = useCallback(async () => {
-    setErrorMsg(null);
-    const cap = await captureNativeDesktop();
-    if (!cap || !cap.ok) {
-      setErrorMsg('Native desktop capture unavailable. Try "Share Window / Tab" instead.');
-      return;
-    }
-    setUsingDisplayMedia(false);
-    setFrameUrl(cap.dataUrl);
-    setStatusLabel('Desktop connected');
-  }, []);
-
   const handleStartLiveScreen = useCallback(async () => {
     setErrorMsg(null);
     if (!navigator.mediaDevices?.getDisplayMedia) {
@@ -203,6 +191,23 @@ export function DesktopAgentView({
       setErrorMsg('Screen share cancelled.');
     }
   }, []);
+
+  const handleStartNativeCapture = useCallback(async () => {
+    setErrorMsg(null);
+    if (!desktopAvailable) {
+      await handleStartLiveScreen();
+      return;
+    }
+    const cap = await captureNativeDesktop();
+    if (!cap || !cap.ok) {
+      setErrorMsg('Local desktop capture unavailable — switching to browser screen share.');
+      await handleStartLiveScreen();
+      return;
+    }
+    setUsingDisplayMedia(false);
+    setFrameUrl(cap.dataUrl);
+    setStatusLabel('Desktop connected');
+  }, [desktopAvailable, handleStartLiveScreen]);
 
   const waitForUserApproval = useCallback((approval: PendingApproval): Promise<boolean> => {
     return new Promise((resolve) => {
