@@ -5,8 +5,15 @@ export interface ServerStatus {
   ok: boolean;
   sarvamConfigured: boolean;
   models: { chat: string; tts: string; stt: string };
+  trial?: {
+    active: boolean;
+    daysLeft: number;
+    endsAt: string;
+    dailyLimit: number;
+  };
   simli?: {
     configured: boolean;
+    byokOnly?: boolean;
     hasFemaleFace: boolean;
     hasMaleFace: boolean;
     defaultFaceFemale?: string;
@@ -223,6 +230,7 @@ export async function requestGurukkalCue(params: {
 
     const res = await fetch('/api/coach', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
@@ -340,6 +348,7 @@ export async function speakCue(params: {
     try {
       const res = await fetch('/api/tts', {
         method: 'POST',
+        credentials: 'include',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ text, language, speaker }),
       });
@@ -447,6 +456,7 @@ export async function transcribeWithSaaras(
 
     const res = await fetch('/api/stt', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders(),
       body: form,
     });

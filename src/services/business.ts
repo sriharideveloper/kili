@@ -150,6 +150,7 @@ export async function analyzeBusinessTask(params: {
   try {
     const res = await fetch('/api/business/analyze', {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify({
         input: params.input,

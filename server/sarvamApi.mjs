@@ -32,11 +32,12 @@ import {
   runSkydiveStep,
   SARVAM_PLANNER_PRESETS,
 } from './skydiveEngine.mjs';
-import { getTenantId, handleAuthRequest } from './auth.mjs';
+import { getAuthUser, getTenantId, handleAuthRequest } from './auth.mjs';
 import { handleBusinessAnalyze } from './businessApi.mjs';
 import { getStorageMode, handleDbRequest } from './db.mjs';
 import { handleJarvisRequest } from './jarvisApi.mjs';
 import { handlePulseScan } from './pulseApi.mjs';
+import { checkAndConsumeSarvamQuota, getTrialStatus, getUserQuota } from './quota.mjs';
 import { JOB_ROLE_PACKS, listRecentWorkspaceFiles, readWorkspaceFull } from './jobActions.mjs';
 import { clearMemory, forgetFact, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { clearAuditLog, getAuditLog } from './safetyNet.mjs';
@@ -177,6 +178,7 @@ export async function handleHealth(req, res) {
     simli: getSimliStatus(req),
     desktop: getDriverStatus(),
     storage: getStorageMode(),
+    trial: getTrialStatus(),
   });
 }
 
@@ -973,15 +975,11 @@ export async function dispatchApi(req, res) {
     await handleHealth(req, res);
     return true;
   }
-  if (url.pathname === '/api/workspace' && req.method === 'GET') {
-    sendJson(res, 200, { files: listWorkspaceFiles() });
-    return true;
-  }
-  if (url.pathname === '/api/agent' && req.method === 'POST') {
-    await handleAgent(req, res);
-    return true;
+  if (url.pathname.startsWith('/api/auth/')) {
+    return handleAuthRequest(req, res, url, readJson, sendJson);
   }
   if (url.pathname === '/api/simli-token' && req.method === 'POST') {
+    // Simli is 100% BYOK — strictly uses user's x-simli-key header
     try {
       const body = await readJson(req);
       const out = await mintSimliToken({ req, body });
@@ -989,6 +987,56 @@ export async function dispatchApi(req, res) {
     } catch (err) {
       sendJson(res, 502, { error: err instanceof Error ? err.message : 'Simli token error' });
     }
+    return true;
+  }
+
+  // Require login for the entire application & API
+  const authUser = getAuthUser(req);
+  if (!authUser) {
+    sendJson(res, 401, { error: 'Please sign in to use kili.', needsAuth: true });
+    return true;
+  }
+
+  if (url.pathname === '/api/quota' && req.method === 'GET') {
+    sendJson(res, 200, await getUserQuota(authUser.id));
+    return true;
+  }
+
+  // Enforce 10-day free Sarvam window + daily cap (bypassed automatically if user supplies x-sarvam-key)
+  const meteredPaths = new Set([
+    '/api/pulse/scan',
+    '/api/business/analyze',
+    '/api/jarvis',
+    '/api/agent',
+    '/api/plan',
+    '/api/prism',
+    '/api/screen',
+    '/api/coach',
+    '/api/skydive/step',
+  ]);
+  if (meteredPaths.has(url.pathname) && req.method === 'POST') {
+    const gate = await checkAndConsumeSarvamQuota({ req, userId: authUser.id, weight: 1 });
+    if (!gate.allowed) {
+      sendJson(res, gate.status, { error: gate.error, needsByok: true, quota: gate.quota });
+      return true;
+    }
+  } else if ((url.pathname === '/api/tts' || url.pathname === '/api/stt') && req.method === 'POST') {
+    const hasOwnKey = typeof req.headers['x-sarvam-key'] === 'string' && req.headers['x-sarvam-key'].trim().length > 8;
+    if (!hasOwnKey && !getTrialStatus().active) {
+      sendJson(res, 402, {
+        error: 'The 10-day free Sarvam launch window has ended. Add your own Sarvam API key in Settings.',
+        needsByok: true,
+      });
+      return true;
+    }
+  }
+
+  if (url.pathname === '/api/workspace' && req.method === 'GET') {
+    sendJson(res, 200, { files: listWorkspaceFiles() });
+    return true;
+  }
+  if (url.pathname === '/api/agent' && req.method === 'POST') {
+    await handleAgent(req, res);
     return true;
   }
   if (url.pathname === '/api/business/analyze' && req.method === 'POST') {
@@ -1005,9 +1053,6 @@ export async function dispatchApi(req, res) {
       sendJson(res, 502, { error: err instanceof Error ? err.message : 'Business analyze error' });
     }
     return true;
-  }
-  if (url.pathname.startsWith('/api/auth/')) {
-    return handleAuthRequest(req, res, url, readJson, sendJson);
   }
   if (url.pathname.startsWith('/api/db/')) {
     return handleDbRequest(req, res, url, readJson, sendJson);

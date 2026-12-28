@@ -231,3 +231,22 @@ export async function signInGoogle(credential: string): Promise<{ ok: boolean; u
 export async function logoutAuth(): Promise<void> {
   await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
 }
+
+export interface QuotaStatus {
+  active: boolean;
+  daysLeft: number;
+  endsAt: string;
+  dailyLimit: number;
+  used: number;
+  remaining: number;
+}
+
+export async function fetchQuota(): Promise<QuotaStatus | null> {
+  try {
+    const res = await fetch('/api/quota', { credentials: 'include' });
+    if (!res.ok) return null;
+    return (await res.json()) as QuotaStatus;
+  } catch {
+    return null;
+  }
+}

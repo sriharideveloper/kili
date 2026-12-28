@@ -10,11 +10,12 @@ const DEFAULT_FEMALE_FACE = '8b1a04c8-b548-452f-bf7f-04907ea9720f'; // Lina
 const DEFAULT_MALE_FACE = '99767950-9d68-4783-a305-9118006d3363'; // Mateo
 
 function resolveSimliKey(req) {
+  // Simli is 100% BYOK — NEVER fall back to a shared server SIMLI_API_KEY
   const headerKey = req.headers['x-simli-key'];
   if (typeof headerKey === 'string' && headerKey.trim().length > 8) {
     return headerKey.trim();
   }
-  return (process.env.SIMLI_API_KEY || '').trim();
+  return '';
 }
 
 function resolveFaceId(gender, requestedFaceId) {
@@ -32,6 +33,7 @@ export function getSimliStatus(req) {
   const maleFaceId = resolveFaceId('male', '');
   return {
     configured,
+    byokOnly: true,
     hasFemaleFace: Boolean(femaleFaceId),
     hasMaleFace: Boolean(maleFaceId),
     defaultFaceFemale: femaleFaceId || undefined,
@@ -43,9 +45,9 @@ export async function mintSimliToken({ req, body }) {
   const apiKey = resolveSimliKey(req);
   if (!apiKey) {
     return {
-      status: 503,
+      status: 401,
       payload: {
-        error: 'SIMLI_API_KEY not configured. Add it in .env or inside Companion Studio.',
+        error: 'Simli video avatar is BYOK. Paste your own Simli API key in Settings (50 free min/mo at app.simli.com).',
         needsKey: true,
       },
     };

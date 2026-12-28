@@ -103,6 +103,7 @@ export async function sendJarvisMessage(params: {
   try {
     const res = await fetch('/api/jarvis', {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify({
         message: params.message,

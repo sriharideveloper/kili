@@ -16,6 +16,7 @@ import {
 } from './components/Icons';
 import { JarvisAvatar } from './components/JarvisAvatar';
 import { KiliLogo } from './components/KiliLogo';
+import { LandingPage } from './components/LandingPage';
 import { LoginModal } from './components/LoginModal';
 import { PulseView } from './components/PulseView';
 import { RecordsView } from './components/RecordsView';
@@ -41,7 +42,7 @@ import {
   saveBusinessProfile,
   type BusinessProfile,
 } from './services/business';
-import { fetchAuthMe, fetchDbState, type AuthMe, type DbState } from './services/dbClient';
+import { fetchAuthMe, fetchDbState, fetchQuota, type AuthMe, type DbState, type QuotaStatus } from './services/dbClient';
 import {
   fetchAuditLog,
   sendJarvisMessage,
@@ -145,6 +146,13 @@ export default function App() {
   const [businessProfile, setBusinessProfile] = useState<BusinessProfile>(() => loadBusinessProfile());
   const [db, setDb] = useState<DbState | null>(null);
   const [auth, setAuth] = useState<AuthMe>({ authenticated: false, user: null, googleClientId: null, emailProviderConfigured: false });
+  const [authChecked, setAuthChecked] = useState(false);
+  const [quota, setQuota] = useState<QuotaStatus | null>(null);
+  const [trialInfo, setTrialInfo] = useState<{ active: boolean; daysLeft: number; dailyLimit: number }>({
+    active: true,
+    daysLeft: 10,
+    dailyLimit: 15,
+  });
   const [loginOpen, setLoginOpen] = useState(false);
   const [coach, setCoach] = useState<CoachProfile>(() => loadCoachProfile());
   const [language, setLanguage] = useState<LanguageCode>('en-IN');
@@ -236,14 +244,21 @@ export default function App() {
   }, [feed]);
 
   const refreshDb = useCallback(async () => {
-    const state = await fetchDbState();
+    const [state, q] = await Promise.all([fetchDbState(), fetchQuota()]);
     if (state) setDb(state);
+    if (q) setQuota(q);
   }, []);
 
   const refreshAuthAndDb = useCallback(async () => {
     const me = await fetchAuthMe();
     setAuth(me);
-    await refreshDb();
+    setAuthChecked(true);
+    if (me.authenticated) {
+      await refreshDb();
+    } else {
+      setDb(null);
+      setQuota(null);
+    }
   }, [refreshDb]);
 
   useEffect(() => {
@@ -254,7 +269,15 @@ export default function App() {
     void fetchServerStatus().then((st) => {
       const ok = Boolean(st.ok && st.sarvamConfigured);
       setServerReady(ok);
-      if (!ok && !getSessionApiKey()) {
+      if (st.trial) {
+        setTrialInfo({
+          active: st.trial.active,
+          daysLeft: st.trial.daysLeft,
+          dailyLimit: st.trial.dailyLimit,
+        });
+      }
+      // Do NOT force BYOK wizard while hosted free 10-day Sarvam window is active
+      if (!ok && !getSessionApiKey() && st.trial && !st.trial.active) {
         setByokWizardOpen(true);
       }
       setSimliServerReady(Boolean(st.simli?.configured));
@@ -263,10 +286,14 @@ export default function App() {
         male: st.simli?.defaultFaceMale,
       });
     });
+  }, []);
+
+  useEffect(() => {
+    if (!auth.authenticated) return;
     void fetchSkydiveHealth().then((sh) => {
       setDesktopAvailable(Boolean(sh.desktop?.desktopControlAvailable));
     });
-  }, []);
+  }, [auth.authenticated]);
 
   const activeSimliFaceId =
     getFaceIdForGender(simliSettings, coach.gender) ||
@@ -588,10 +615,10 @@ export default function App() {
       void simli.stop();
       return;
     }
-    const hasKey = simliServerReady || Boolean(getSessionSimliKey());
+    const hasKey = Boolean(getSessionSimliKey());
     if (!hasKey || !activeSimliFaceId) {
       setSettingsOpen(true);
-      setCaption('Add your Simli API key to turn on real-time talking video (Lina & Mateo pre-loaded).');
+      setCaption('Simli video avatar is 100% BYOK — paste your own Simli API key (50 free min/mo at app.simli.com).');
       window.setTimeout(() => simliBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
       return;
     }
@@ -656,6 +683,36 @@ export default function App() {
   const filteredVoices = COACH_VOICES.filter((v) => v.gender === coach.gender);
   const avatarInfo = AVATAR_MAP[coach.gender];
 
+  if (!authChecked) {
+    return (
+      <div className="lp-boot">
+        <KiliLogo size={28} />
+      </div>
+    );
+  }
+
+  if (!auth.authenticated) {
+    return (
+      <>
+        <LandingPage
+          daysLeft={trialInfo.daysLeft}
+          dailyLimit={trialInfo.dailyLimit}
+          trialActive={trialInfo.active}
+          onSignIn={() => setLoginOpen(true)}
+        />
+        {loginOpen && (
+          <LoginModal
+            auth={auth}
+            onClose={() => setLoginOpen(false)}
+            onSignedIn={refreshAuthAndDb}
+          />
+        )}
+      </>
+    );
+  }
+
+  const hasOwnSarvam = Boolean(getSessionApiKey());
+
   return (
     <div className="app-frame">
       <div className="ambient-glow" aria-hidden="true" />
@@ -664,13 +721,17 @@ export default function App() {
       <div className="zbar">
         <div className="zbar-items">
           <span className={`zbar-dot ${serverReady ? 'is-live' : ''}`} />
-          <span>SARVAM {serverReady ? 'LIVE' : 'OFFLINE'}</span>
+          <span>SARVAM {hasOwnSarvam ? 'BYOK UNLIMITED' : trialInfo.active ? `FREE · ${trialInfo.daysLeft}D LEFT` : 'BYOK REQUIRED'}</span>
+          {!hasOwnSarvam && quota && trialInfo.active && (
+            <>
+              <span className="zbar-sep">/</span>
+              <span>{quota.remaining}/{quota.dailyLimit} CHECKS LEFT TODAY</span>
+            </>
+          )}
           <span className="zbar-sep">/</span>
-          <span>SIMLI {simli.isLive ? 'LIP-SYNC ON' : simliServerReady ? 'READY' : 'BYOK'}</span>
+          <span>SIMLI BYOK</span>
           <span className="zbar-sep">/</span>
-          <span>SAFETY {strictSafety ? 'STRICT ASK' : 'AUTO-SAFE'}</span>
-          <span className="zbar-sep">/</span>
-          <span>WIN32 {desktopAvailable ? 'READY' : 'SHARE'}</span>
+          <span>{desktopAvailable ? 'WIN32 READY' : 'UPSTASH DB'}</span>
         </div>
         <span className="zbar-hint">PRESS ESC ANYTIME TO HALT</span>
       </div>
@@ -1452,7 +1513,7 @@ export default function App() {
                 </a>
               </div>
               <label className="field-stack">
-                <span>Simli API Key {simliServerReady ? '(server .env active)' : '(50 min/mo free)'}</span>
+                <span>Simli API Key (100% BYOK · 50 min/mo free)</span>
                 <input
                   type="password"
                   className="field-input"
@@ -1461,7 +1522,7 @@ export default function App() {
                     setSimliKeyDraft(e.target.value);
                     setSessionSimliKey(e.target.value);
                   }}
-                  placeholder={simliServerReady ? 'Using .env SIMLI_API_KEY' : 'Paste Simli API key…'}
+                  placeholder="Paste your own Simli API key…"
                 />
               </label>
               <div className="chip-grid-2">
