@@ -171,17 +171,43 @@ const APP_MAP = {
 };
 
 export async function executeOpenUrl(url, browser = 'default') {
-  if (!isAllowedUrl(url)) {
-    return { ok: false, summary: 'Blocked unsafe URL protocol.' };
+  let resolvedUrl = String(url || '').trim();
+
+  // Safely map local agent_workspace file paths or file:// URLs straight to our HTTP preview server!
+  if (/^file:\/\//i.test(resolvedUrl) || /^[a-zA-Z]:[\\/]/.test(resolvedUrl) || /^\/workspace\//i.test(resolvedUrl)) {
+    const cleanedPath = decodeURIComponent(
+      resolvedUrl.replace(/^file:\/\/\/?/i, '').replace(/\//g, path.sep),
+    );
+    const basename = path.basename(cleanedPath);
+    const wsCandidate = path.resolve(AGENT_WORKSPACE, basename);
+    if (wsCandidate.startsWith(AGENT_WORKSPACE + path.sep) && fs.existsSync(wsCandidate)) {
+      resolvedUrl = `http://localhost:${process.env.KILI_ACTUAL_PORT || process.env.PORT || 4173}/workspace/${encodeURIComponent(basename)}`;
+    } else if (fs.existsSync(cleanedPath) && fs.statSync(cleanedPath).isFile()) {
+      const ext = path.extname(cleanedPath).toLowerCase();
+      if (['.html', '.htm', '.svg', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.txt'].includes(ext)) {
+        const out = await openExternal(cleanedPath, browser);
+        return {
+          ok: out.ok,
+          action: 'open_url',
+          target: cleanedPath,
+          browser: out.usedBrowser,
+          summary: out.ok ? `Opened ${basename}${out.usedBrowser !== 'default' ? ` in ${out.usedBrowser}` : ''}` : `Could not open ${basename}`,
+        };
+      }
+    }
   }
-  const out = await openExternal(url, browser);
+
+  if (!isAllowedUrl(resolvedUrl)) {
+    return { ok: false, summary: `Blocked unsafe or missing URL: ${resolvedUrl.slice(0, 80)}` };
+  }
+  const out = await openExternal(resolvedUrl, browser);
   const bLabel = out.usedBrowser !== 'default' ? ` in ${out.usedBrowser}` : '';
   return {
     ok: out.ok,
     action: 'open_url',
-    target: url,
+    target: resolvedUrl,
     browser: out.usedBrowser,
-    summary: out.ok ? `Opened ${url}${bLabel}` : `Could not open ${url}`,
+    summary: out.ok ? `Opened ${resolvedUrl}${bLabel}` : `Could not open ${resolvedUrl}`,
   };
 }
 
@@ -268,7 +294,7 @@ export async function executeWriteCode({ filename, content, openInBrowser = true
 
     if (openInBrowser && (safeName.endsWith('.html') || safeName.endsWith('.svg'))) {
       previewUrl = `/workspace/${encodeURIComponent(safeName)}`;
-      const url = `http://localhost:${process.env.PORT || 4173}${previewUrl}`;
+      const url = `http://localhost:${process.env.KILI_ACTUAL_PORT || process.env.PORT || 4173}${previewUrl}`;
       const out = await openExternal(url, browser);
       if (out.usedBrowser !== 'default') notes.push(`opened in ${out.usedBrowser}`);
     }

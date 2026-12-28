@@ -118,6 +118,7 @@ server.on('error', (err) => {
 });
 
 server.listen(currentPort, '0.0.0.0', () => {
+  process.env.KILI_ACTUAL_PORT = String(currentPort);
   console.log(`kili server listening on http://localhost:${currentPort}`);
   console.log(`Sarvam API configured: ${Boolean(process.env.SARVAM_API_KEY)}`);
   warmDesktopHelpers();

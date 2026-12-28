@@ -191,8 +191,8 @@ export function useLiveVoice({
     const MAX_PREROLL_CHUNKS = 5;
 
     const MIN_SPEECH_MS = 180;
-    const END_SILENCE_MS = 850;
-    const MAX_CAPTURE_MS = 6000;
+    const END_SILENCE_MS = 1450; // Allow natural human thinking pauses without cutting off mid-sentence!
+    const MAX_CAPTURE_MS = 12000;
 
     const sendCaptured = (sampleRate: number) => {
       const batch = pcmChunks;

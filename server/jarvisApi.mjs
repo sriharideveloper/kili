@@ -109,12 +109,35 @@ function parseJsonObject(raw) {
     .trim();
   const s = cleaned.indexOf('{');
   const e = cleaned.lastIndexOf('}');
-  if (s === -1 || e <= s) return null;
-  try {
-    return JSON.parse(cleaned.slice(s, e + 1));
-  } catch {
-    return null;
+  if (s !== -1 && e > s) {
+    try {
+      return JSON.parse(cleaned.slice(s, e + 1));
+    } catch {
+      // fall through to salvage
+    }
   }
+  // Salvage truncated JSON replies so raw `{"type":"final"...` is NEVER spoken or displayed!
+  if (cleaned.includes('"spoken"') || cleaned.includes('"answer"')) {
+    const grab = (field) => {
+      const re = new RegExp(`"${field}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)`);
+      const m = cleaned.match(re);
+      if (!m) return '';
+      return m[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+    };
+    const spoken = grab('spoken');
+    const answer = grab('answer') || spoken;
+    if (spoken || answer) {
+      return {
+        type: 'final',
+        mood: grab('mood') || 'warm',
+        spoken: spoken || answer.slice(0, 220),
+        answer,
+        action: { kind: 'none' },
+        _salvaged: true,
+      };
+    }
+  }
+  return null;
 }
 
 async function classifyIntentWithPrism(apiKey, text, activeAnchor) {
@@ -376,7 +399,7 @@ export async function handleJarvisRequest({ apiKey, body }) {
         modelResp = await callModel(apiKey, {
           model: usedModel,
           messages,
-          maxTokens: usedModel === 'deepseekv4.1-flash-1214' ? 4200 : 2800,
+          maxTokens: usedModel === 'deepseekv4.1-flash-1214' ? 4200 : 4096,
           temperature: 0.25,
         });
       } catch (err) {
@@ -404,12 +427,13 @@ export async function handleJarvisRequest({ apiKey, body }) {
           usedModel = 'glm5.3-flash';
           continue;
         }
-        const plain = cleanText(modelResp.content);
-        if (plain) {
+        const stripped = cleanText(modelResp.content);
+        // Never leak raw broken JSON into chat or TTS!
+        if (stripped && !stripped.trimStart().startsWith('{')) {
           finalPlan = {
             type: 'final',
             mood: 'warm',
-            spoken: truncateAtSentenceOrWord(plain, 220),
+            spoken: truncateAtSentenceOrWord(stripped, 220),
             answer: modelResp.content.trim(),
             action: { kind: 'none' },
           };
@@ -490,7 +514,7 @@ export async function handleJarvisRequest({ apiKey, body }) {
         messages.push({ role: 'assistant', content: JSON.stringify(parsed) });
         messages.push({
           role: 'user',
-          content: `TOOL_RESULT (${toolName}): ${JSON.stringify(toolOutput).slice(0, 6500)}\nReason from this real result. Call another tool if needed, or return {"type":"final", ...}.`,
+          content: `TOOL_RESULT (${toolName}): ${JSON.stringify(toolOutput).slice(0, 3400)}\nReason from this real result. Call another tool if needed, or return {"type":"final", ...}.`,
         });
         continue;
       }
@@ -546,11 +570,14 @@ export async function handleJarvisRequest({ apiKey, body }) {
       });
     }
 
-    const fullAnswer = String(finalPlan.answer || finalPlan.spoken || '').trim();
-    const spoken = truncateAtSentenceOrWord(
-      cleanText(finalPlan.spoken || fullAnswer.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ')),
-      260,
-    );
+    // Honest execution guard: NEVER let the avatar proudly claim "Opened!" if execution actually failed!
+    let fullAnswer = String(finalPlan.answer || finalPlan.spoken || '').trim();
+    let rawSpoken = finalPlan.spoken || fullAnswer.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ');
+    if (execResult && execResult.ok === false) {
+      rawSpoken = `Couldn't complete that: ${execResult.summary}`;
+      fullAnswer = `**Action failed:** ${execResult.summary}\n\n${fullAnswer}`;
+    }
+    const spoken = truncateAtSentenceOrWord(cleanText(rawSpoken), 260);
 
     // Persist turn into long-term server memory so neither reloads nor tab switches cause amnesia!
     appendTurn('user', message);
