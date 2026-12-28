@@ -383,10 +383,10 @@ async function readCameraWithGemma(apiKey, imageBase64, question) {
   }
 }
 
-export async function handlePulseScan({ apiKey, body }) {
+export async function handlePulseScan({ apiKey, body, tenantId = 'default' }) {
   const startedAt = Date.now();
-  const question = String(body.question || "Give me a brutally honest pulse of my business right now — top flaws bleeding money, shop status, and exact next move.").trim().slice(0, 1500);
-  const dbState = await getDbState();
+  const question = String(body.question || "Give me a brutally honest pulse of my business right now — top flaws bleeding money, status, and exact next move.").trim().slice(0, 1500);
+  const dbState = await getDbState(tenantId);
   const records = Array.isArray(body.records) && body.records.length > 0 ? body.records : dbState.records || [];
   const presetName = String(body.presetName || dbState.profile?.name || 'My Business');
   const business = body.businessProfile && typeof body.businessProfile === 'object' ? { ...dbState.profile, ...body.businessProfile } : dbState.profile || {};
@@ -394,23 +394,19 @@ export async function handlePulseScan({ apiKey, body }) {
   const langName = LANG_MAP[language];
   const deep = Boolean(body.deep);
   const forceRefresh = Boolean(body.forceRefresh);
-  const rawImage = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
-  const imageBase64 = rawImage.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-  const hasImage = imageBase64.length > 200;
 
   // 1) Instant deterministic math over ALL company records
   const ledger = analyzeRecordsDeterministically(records);
 
   // 1b) Hypertoken-efficient SHA-256 fingerprint cache (0 tokens on unchanged repeat scans!)
-  const camHash = hasImage ? crypto.createHash('sha1').update(imageBase64.slice(0, 2000)).digest('hex').slice(0, 12) : 'nocam';
   const fingerprint = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ q: question.toLowerCase(), l: ledger.summaryText, c: camHash, lang: language, deep }))
+    .update(JSON.stringify({ t: tenantId, q: question.toLowerCase(), l: ledger.summaryText, lang: language, deep }))
     .digest('hex')
     .slice(0, 20);
 
   if (!forceRefresh) {
-    const cached = await getCachedScan(fingerprint);
+    const cached = await getCachedScan(fingerprint, tenantId);
     if (cached) {
       return {
         status: 200,
@@ -424,14 +420,8 @@ export async function handlePulseScan({ apiKey, body }) {
     }
   }
 
-  // 2) Parallel perception: CCTV Clef 27B + gemma4 visual read
-  const [camClef, camObservation] = await Promise.all([
-    hasImage ? runClefCameraCheck(apiKey, imageBase64, business.name) : Promise.resolve(null),
-    hasImage ? readCameraWithGemma(apiKey, imageBase64, question) : Promise.resolve(''),
-  ]);
-
-  // 3) Calibrated Sarvam Prism shop health over BOTH records + live camera
-  const prism = await runPrismPulseTriage(apiKey, ledger.summaryText, camObservation, question, business);
+  // 2) Calibrated Sarvam Prism business health over real records
+  const prism = await runPrismPulseTriage(apiKey, ledger.summaryText, '', question, business);
 
   const memory = getMemoryContext();
   const model = deep ? 'deepseekv4.1-flash-1214' : 'glm5.3-flash';
@@ -444,7 +434,7 @@ export async function handlePulseScan({ apiKey, body }) {
     '',
     'CRITICAL RULES:',
     '- Use ONLY the EXACT ₹ figures from the deterministic record analysis below — never invent numbers.',
-    '- Fuse ALL active streams (Company Records + Live Camera/CCTV + Owner Question). If no camera is attached, focus on records and gently mention camera is optional.',
+    '- Focus purely on records, cashflow, margins, waste, and overdue invoices (never mention CCTV or cameras).',
     '- Return ONLY ONE raw valid JSON object (no markdown fences):',
     '{',
     '  "pulseHeadline": "Sharp 5-9 word status headline",',
@@ -455,7 +445,7 @@ export async function handlePulseScan({ apiKey, body }) {
     '  "flaws": [',
     '    {',
     '      "title": "Short flaw name",',
-    '      "stream": "RECORDS | CASHFLOW | MARGIN | CCTV | SCOPE",',
+    '      "stream": "RECORDS | CASHFLOW | MARGIN | WASTE | SCOPE",',
     '      "severity": "HIGH | MED | LOW",',
     '      "rupeeImpact": "Exact ₹ amount or risk (e.g. ₹1,85,000 stuck)",',
     '      "evidence": "1 sharp factual sentence citing exact row/camera observation",',
@@ -488,12 +478,9 @@ export async function handlePulseScan({ apiKey, body }) {
 
   const userPayload = [
     `OWNER QUESTION: ${question}`,
-    `\nSTREAM 1 — COMPANY BRAIN (${presetName}, ${ledger.rowCount} rows):`,
+    `\nCOMPANY RECORDS (${presetName}, ${ledger.rowCount} rows):`,
     ledger.summaryText,
     flaggedRows.length > 0 ? `\nFLAGGED ROWS (${flaggedRows.length}/${ledger.rowCount}):\n${JSON.stringify(flaggedRows)}` : '',
-    hasImage
-      ? `\nSTREAM 2 — LIVE SHOP CAMERA / CCTV:\nClef 27B: ${camClef ? `${camClef.state} (${camClef.confidence}% conf., needs attention ${camClef.needsAttentionPct}%)` : 'unavailable'}\ngemma4 observation: ${camObservation || 'frame attached'}`
-      : '\nSTREAM 2 — LIVE SHOP CAMERA / CCTV: not connected for this scan.',
     prism
       ? `\nSARVAM PRISM CALIBRATED TRIAGE: health=${prism.healthPct}%, money_bleed=${prism.bleedRiskPct}%, urgency=${prism.urgencyPct}%, top_focus=${prism.topFocus}`
       : '',
@@ -522,7 +509,7 @@ export async function handlePulseScan({ apiKey, body }) {
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { status: res.status, payload: { error: data?.error?.message || 'Pulse brain error', prism, camClef, ledger } };
+      return { status: res.status, payload: { error: data?.error?.message || 'Pulse brain error', prism, ledger } };
     }
 
     const raw = data?.choices?.[0]?.message?.content || '';
@@ -535,7 +522,7 @@ export async function handlePulseScan({ apiKey, body }) {
     recordAudit({
       tool: 'pulse_scan',
       action: prism?.topFocus || 'scan',
-      detail: `${presetName} (${ledger.rowCount} rows${hasImage ? ' + cam' : ''}) -> ${parsed?.pulseHeadline || 'ok'}`,
+      detail: `${presetName} (${ledger.rowCount} rows) -> ${parsed?.pulseHeadline || 'ok'}`,
       risk: 'safe',
       ok: true,
       durationMs: latencyMs,
@@ -563,9 +550,9 @@ export async function handlePulseScan({ apiKey, body }) {
       ledgerMetrics: ledger.metrics,
       rowCount: ledger.rowCount,
       prism,
-      camClef,
-      camObservation: camObservation || null,
-      hasCamera: hasImage,
+      camClef: null,
+      camObservation: null,
+      hasCamera: false,
       cached: false,
       model,
       latencyMs,
@@ -573,21 +560,21 @@ export async function handlePulseScan({ apiKey, body }) {
       completionTokens: Number(data?.usage?.completion_tokens || 0),
     };
 
-    await setCachedScan(fingerprint, resultPayload, Math.max(1200, Math.round(ledger.rowCount * 180)));
+    await setCachedScan(fingerprint, resultPayload, Math.max(1200, Math.round(ledger.rowCount * 180)), tenantId);
     await addScan({
       headline: resultPayload.pulseHeadline,
       shopStatus: resultPayload.shopStatus,
       healthPct: prism?.healthPct ?? null,
       overdue: ledger.metrics.overdueTotal,
       flawCount: resultPayload.flaws.length,
-      hasCamera: hasImage,
-    });
+      hasCamera: false,
+    }, tenantId);
 
     return { status: 200, payload: resultPayload };
   } catch (err) {
     return {
       status: 502,
-      payload: { error: err instanceof Error ? err.message : 'Network error', prism, camClef, ledgerMetrics: ledger.metrics },
+      payload: { error: err instanceof Error ? err.message : 'Network error', prism, ledgerMetrics: ledger.metrics },
     };
   }
 }

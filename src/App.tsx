@@ -15,6 +15,7 @@ import {
   VolumeOnIcon,
 } from './components/Icons';
 import { JarvisAvatar } from './components/JarvisAvatar';
+import { LoginModal } from './components/LoginModal';
 import { PulseView } from './components/PulseView';
 import { RecordsView } from './components/RecordsView';
 import { RichAnswer } from './components/RichAnswer';
@@ -40,7 +41,7 @@ import {
   saveBusinessProfile,
   type BusinessProfile,
 } from './services/business';
-import { fetchDbState, type DbState } from './services/dbClient';
+import { fetchAuthMe, fetchDbState, type AuthMe, type DbState } from './services/dbClient';
 import {
   fetchAuditLog,
   sendJarvisMessage,
@@ -143,6 +144,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('pulse');
   const [businessProfile, setBusinessProfile] = useState<BusinessProfile>(() => loadBusinessProfile());
   const [db, setDb] = useState<DbState | null>(null);
+  const [auth, setAuth] = useState<AuthMe>({ authenticated: false, user: null, googleClientId: null, emailProviderConfigured: false });
+  const [loginOpen, setLoginOpen] = useState(false);
   const [coach, setCoach] = useState<CoachProfile>(() => loadCoachProfile());
   const [language, setLanguage] = useState<LanguageCode>('en-IN');
   const [muted, setMuted] = useState(false);
@@ -237,9 +240,15 @@ export default function App() {
     if (state) setDb(state);
   }, []);
 
-  useEffect(() => {
-    void refreshDb();
+  const refreshAuthAndDb = useCallback(async () => {
+    const me = await fetchAuthMe();
+    setAuth(me);
+    await refreshDb();
   }, [refreshDb]);
+
+  useEffect(() => {
+    void refreshAuthAndDb();
+  }, [refreshAuthAndDb]);
 
   useEffect(() => {
     void fetchServerStatus().then((st) => {
@@ -725,6 +734,15 @@ export default function App() {
 
           <span className="xp-badge">LVL {level} · {stats.xp} XP</span>
 
+          <button
+            type="button"
+            className={`svc-pill ${auth.authenticated ? 'is-ok' : ''}`}
+            onClick={() => setLoginOpen(true)}
+            title={auth.authenticated && auth.user ? `Signed in as ${auth.user.email}` : 'Sign in with Google or Email'}
+          >
+            {auth.authenticated && auth.user ? auth.user.name.split(' ')[0] : 'Sign in'}
+          </button>
+
           {desktopRunning && (
             <button type="button" className="stop-pill" onClick={() => void emergencyStop()}>
               Esc Stop
@@ -819,12 +837,6 @@ export default function App() {
             liveMicEnabled={liveMicEnabled}
             pipOpen={Boolean(pipWindow && !pipWindow.closed)}
             caption={caption}
-            camEnabled={cam.enabled}
-            camPresence={cam.presence}
-            camVideoRef={cam.videoRef}
-            camError={cam.error}
-            onToggleCam={() => void cam.toggle()}
-            onCaptureCamSnapshot={() => cam.captureSnapshot()}
             onSpeak={(text) => void speak(text)}
             onToggleLipSync={handleLipSyncClick}
             onTogglePopOut={() => void togglePopOutPiP()}
@@ -1662,6 +1674,15 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* One-Tap Google / Email Login Modal */}
+      {loginOpen && (
+        <LoginModal
+          auth={auth}
+          onClose={() => setLoginOpen(false)}
+          onSignedIn={refreshAuthAndDb}
+        />
       )}
 
       {/* Always-on-top Floating Capsule (Document Picture-in-Picture) */}

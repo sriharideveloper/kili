@@ -32,6 +32,7 @@ import {
   runSkydiveStep,
   SARVAM_PLANNER_PRESETS,
 } from './skydiveEngine.mjs';
+import { getTenantId, handleAuthRequest } from './auth.mjs';
 import { handleBusinessAnalyze } from './businessApi.mjs';
 import { getStorageMode, handleDbRequest } from './db.mjs';
 import { handleJarvisRequest } from './jarvisApi.mjs';
@@ -1006,6 +1007,9 @@ export async function dispatchApi(req, res) {
     }
     return true;
   }
+  if (url.pathname.startsWith('/api/auth/')) {
+    return handleAuthRequest(req, res, url, readJson, sendJson);
+  }
   if (url.pathname.startsWith('/api/db/')) {
     return handleDbRequest(req, res, url, readJson, sendJson);
   }
@@ -1020,7 +1024,7 @@ export async function dispatchApi(req, res) {
     }
     try {
       const body = await readJson(req);
-      const out = await handlePulseScan({ apiKey, body });
+      const out = await handlePulseScan({ apiKey, body, tenantId: getTenantId(req) });
       sendJson(res, out.status, out.payload);
     } catch (err) {
       sendJson(res, 502, { error: err instanceof Error ? err.message : 'Pulse scan error' });

@@ -185,6 +185,7 @@ export async function scanPulse(params: {
   try {
     const res = await fetch('/api/pulse/scan', {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify({
         question: params.question,

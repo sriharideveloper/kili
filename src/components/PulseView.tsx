@@ -3,7 +3,6 @@ import type { AvatarVisualMode, CoachGender } from '../data/coachProfiles';
 import {
   buildGmailDraftUrl,
   buildWhatsAppUrl,
-  readImageAsCompactJpeg,
   type BusinessProfile,
 } from '../services/business';
 import {
@@ -17,6 +16,7 @@ import {
   formatInrShort,
   parseCsvToRecords,
   scanPulse,
+  type PulseRecord,
   type PulseScanResult,
 } from '../services/pulse';
 import { unlockVoiceAudio } from '../services/sarvam';
@@ -24,8 +24,6 @@ import type { LanguageCode } from '../types';
 import {
   ArrowRightIcon,
   CheckIcon,
-  CloseIcon,
-  EyeIcon,
   MicIcon,
   PopOutIcon,
   SparkIcon,
@@ -57,12 +55,6 @@ interface PulseViewProps {
   liveMicEnabled: boolean;
   pipOpen: boolean;
   caption: string;
-  camEnabled: boolean;
-  camPresence: string;
-  camVideoRef: React.RefObject<HTMLVideoElement | null>;
-  camError: string | null;
-  onToggleCam: () => void;
-  onCaptureCamSnapshot: () => string | null;
   onSpeak: (text: string) => void;
   onToggleLipSync: () => void;
   onTogglePopOut: () => void;
@@ -72,13 +64,6 @@ interface PulseViewProps {
   onAwardXp: (xp: number) => void;
   onGoTab: (tab: 'records' | 'whatsapp' | 'business') => void;
 }
-
-const CAM_LABELS: Record<string, string> = {
-  peak_busy: 'Busy Floor',
-  steady_normal: 'Normal & Clean',
-  empty_slow: 'Slow / Quiet',
-  issue_detected: 'Issue Seen',
-};
 
 const QUICK_ASKS = [
   'How is my shop today?',
@@ -108,11 +93,6 @@ export function PulseView({
   liveMicEnabled,
   pipOpen,
   caption,
-  camEnabled,
-  camVideoRef,
-  camError,
-  onToggleCam,
-  onCaptureCamSnapshot,
   onSpeak,
   onToggleLipSync,
   onTogglePopOut,
@@ -122,21 +102,19 @@ export function PulseView({
   onAwardXp,
   onGoTab,
 }: PulseViewProps) {
-  const [uploadedFrame, setUploadedFrame] = useState<string | null>(null);
-  const [uploadedFrameName, setUploadedFrameName] = useState('');
   const [question, setQuestion] = useState('');
   const [deep, setDeep] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<PulseScanResult | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
-
   const csvRef = useRef<HTMLInputElement | null>(null);
-  const imgRef = useRef<HTMLInputElement | null>(null);
 
   const summary = db?.summary || { count: 0, revenue: 0, cost: 0, net: 0, waste: 0, overdue: 0, overdueCount: 0 };
   const activeName = db?.profile?.name || profile.name || 'My Business';
   const flawStates = db?.flawStates || {};
+  const waCount = db?.whatsappMessages?.length || 0;
+  const lastWa = waCount > 0 ? db!.whatsappMessages[waCount - 1] : null;
 
   const handleSeed = async (presetId: 'shop' | 'freelance') => {
     setErr(null);
@@ -157,17 +135,6 @@ export function PulseView({
     await onRefreshDb();
   };
 
-  const handlePhoto = async (file?: File | null) => {
-    if (!file || !file.type.startsWith('image/')) {
-      setErr('Attach a JPG, PNG, or WEBP photo.');
-      return;
-    }
-    setErr(null);
-    const jpeg = await readImageAsCompactJpeg(file);
-    setUploadedFrame(jpeg);
-    setUploadedFrameName(file.name);
-  };
-
   const runScan = async (overrideQ?: string) => {
     if (scanning) return;
     unlockVoiceAudio();
@@ -176,17 +143,10 @@ export function PulseView({
     setScanning(true);
     setErr(null);
 
-    let frame = uploadedFrame;
-    if (!frame && camEnabled) {
-      const snap = onCaptureCamSnapshot();
-      if (snap) frame = snap;
-    }
-
     const res = await scanPulse({
       question: q,
-      records: (db?.records || []) as unknown as import('../services/pulse').PulseRecord[],
+      records: (db?.records || []) as unknown as PulseRecord[],
       presetName: activeName,
-      imageBase64: frame,
       language,
       deep,
       businessProfile: { ...profile, name: activeName, assistantName: coachName },
@@ -238,14 +198,14 @@ export function PulseView({
                 title="How kili Pulse works"
                 lines={[
                   `Database: ${db?.storage?.label || 'Persistent DB'} (${summary.count} real entries)`,
-                  'Smart Cache: Repeat checks with unchanged data use 0 tokens (~10ms!).',
+                  'Smart Cache: Repeat checks with unchanged data use 0 tokens (~6ms!).',
                   'Only abnormal/flagged rows are sent to AI — saving ~75% tokens.',
                   `Tokens saved so far: ~${db?.tokenStats?.estimatedTokensSaved || 0} (${db?.tokenStats?.cacheHits || 0} cache hits).`,
-                  'AI Stack: Sarvam Prism + Clef 27B + gemma4 + GLM 5.3 + Bulbul v3.',
+                  'AI Stack: Sarvam Prism + GLM 5.3 + Saaras v4 + Bulbul v3 + gemma4 bill OCR.',
                 ]}
               />
             </div>
-            <p className="simple-sub">Connect your records or camera, then just ask in plain English, Hindi, or Malayalam.</p>
+            <p className="simple-sub">Track sales, bills, waste, and overdue cash — ask aloud in English, Hindi, or Malayalam.</p>
           </div>
           <div className="pulse-hero-right">
             <button
@@ -256,24 +216,21 @@ export function PulseView({
             >
               {deep ? 'Deep Mode' : 'Fast'}
             </button>
-            <button type="button" className="btn-ghost-xs" onClick={() => onGoTab('whatsapp')}>
-              WhatsApp Mode →
-            </button>
           </div>
         </div>
 
-        {/* 2 Clean Simple Cards: Your Data + Optional Camera */}
+        {/* 2 Crisp Real Cards: Your Records + WhatsApp Mode */}
         <div className="pulse-streams is-two">
           <div className={`pulse-stream-card ${summary.count > 0 ? 'is-on' : ''}`}>
             <div className="pulse-stream-head">
               <span className={`pulse-stream-dot ${summary.count > 0 ? 'is-on' : ''}`} />
               <span className="section-label">YOUR RECORDS</span>
               <InfoTip
-                title="Real Database (No Mocks)"
+                title="Real Database"
                 lines={[
                   `${summary.count} saved entries in ${db?.storage?.label || 'DB'}.`,
-                  'Add/edit/mark-paid inside Records, upload CSV, or message on WhatsApp.',
-                  'Deterministic Node.js math runs first — zero hallucinated ₹ numbers.',
+                  'Add/edit/mark-paid inside Records, upload CSV, or message via WhatsApp.',
+                  'Exact ₹ math runs deterministically — zero hallucinated numbers.',
                 ]}
                 align="right"
               />
@@ -302,49 +259,39 @@ export function PulseView({
             </div>
           </div>
 
-          <div className={`pulse-stream-card ${camEnabled || uploadedFrame ? 'is-on' : ''}`}>
+          <div className={`pulse-stream-card ${waCount > 0 ? 'is-on' : ''}`}>
             <div className="pulse-stream-head">
-              <span className={`pulse-stream-dot ${camEnabled || uploadedFrame ? 'is-on' : ''}`} />
-              <span className="section-label">SHOP CAMERA (OPTIONAL)</span>
+              <span className={`pulse-stream-dot ${waCount > 0 ? 'is-on' : ''}`} />
+              <span className="section-label">WHATSAPP UPDATES</span>
               <InfoTip
-                title="Live CCTV / Floor Check"
+                title="Skip the App Anytime"
                 lines={[
-                  'Turn on webcam or attach any shop/counter photo.',
-                  'Clef 27B checks crowd, clutter, spills, or unstaffed counter.',
-                  'gemma4 gives a factual 2-sentence visual report.',
+                  'Send a text ("Sold 6 lattes ₹1,200"), voice note, or bill photo on WhatsApp.',
+                  'Fast text entries save to the database using 0 LLM tokens.',
+                  'Voice notes transcribe via Saaras v4; bill photos read GST & total via gemma4.',
                 ]}
                 align="right"
               />
             </div>
-            <div className="pulse-cam-body">
-              {uploadedFrame ? (
-                <div className="pulse-cam-thumb-row">
-                  <img src={uploadedFrame} alt="Shop photo" className="pulse-cam-thumb" />
-                  <div className="pulse-cam-meta">
-                    <strong>{uploadedFrameName || 'Photo attached'}</strong>
-                    <span>Ready to check</span>
-                  </div>
-                  <button type="button" className="icon-tiny" onClick={() => { setUploadedFrame(null); setUploadedFrameName(''); }} aria-label="Remove">
-                    <CloseIcon />
-                  </button>
-                </div>
-              ) : camEnabled ? (
-                <video ref={camVideoRef} autoPlay playsInline muted className="pulse-cam-live" />
-              ) : (
-                <p className="pulse-cam-empty">Check your counter, queue, or stockroom visually when you scan.</p>
-              )}
-            </div>
+            {lastWa ? (
+              <p className="pulse-cam-empty" style={{ overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                <strong>{lastWa.direction === 'in' ? 'You:' : 'kili:'}</strong> {lastWa.text}
+              </p>
+            ) : (
+              <p className="pulse-cam-empty">Text sales, voice notes, or bill photos — updates your database in 1 second.</p>
+            )}
             <div className="pulse-stream-btns">
-              <button type="button" className={`pulse-pill-btn ${camEnabled ? 'is-active' : ''}`} onClick={onToggleCam}>
-                <EyeIcon /> {camEnabled ? 'Stop' : 'Live Cam'}
+              <button type="button" className="pulse-pill-btn is-active" onClick={() => onGoTab('whatsapp')}>
+                Open WhatsApp ({waCount}) →
               </button>
-              <input ref={imgRef} type="file" accept="image/*" hidden onChange={(e) => { void handlePhoto(e.target.files?.[0]); e.target.value = ''; }} />
-              <button type="button" className="pulse-pill-btn" onClick={() => imgRef.current?.click()}>+ Photo</button>
+              <button type="button" className="pulse-pill-btn" onClick={() => onGoTab('business')}>
+                Invoices
+              </button>
             </div>
           </div>
         </div>
 
-        {(err || camError) && <p className="micro-error">{err || camError}</p>}
+        {err && <p className="micro-error">{err}</p>}
 
         {/* ONE Giant Ask Bar */}
         <form
@@ -386,7 +333,7 @@ export function PulseView({
         {scanning && (
           <div className="biz-loading">
             <span className="zbar-dot is-live" />
-            <span>Checking {summary.count} saved records{uploadedFrame || camEnabled ? ' + camera photo' : ''}…</span>
+            <span>Checking {summary.count} saved records…</span>
           </div>
         )}
 
@@ -412,12 +359,6 @@ export function PulseView({
                   </div>
                 </>
               )}
-              {result.camClef && (
-                <div className={`biz-kpi ${result.camClef.state === 'issue_detected' ? 'is-high' : 'is-low'}`}>
-                  <span className="biz-kpi-label">CAMERA</span>
-                  <strong className="biz-kpi-val">{CAM_LABELS[result.camClef.state] || result.camClef.state}</strong>
-                </div>
-              )}
             </div>
 
             <div className="pulse-res-head">
@@ -429,7 +370,6 @@ export function PulseView({
                     `Engine: ${result.model || 'glm5.3-flash'} (${((result.latencyMs || 0) / 1000).toFixed(2)}s)`,
                     result.cached ? `Served from cache — saved ~${result.tokensSaved || 1850} tokens (0 cost!)` : `Tokens used: ${result.promptTokens || 0} in / ${result.completionTokens || 0} out`,
                     result.prism ? `Prism focus: ${result.prism.topFocus} (${result.prism.focusConfidence}% confidence)` : 'Prism triage ready',
-                    result.camClef ? `Clef 27B attention alert: ${result.camClef.needsAttentionPct}%` : 'No camera frame attached',
                   ]}
                   align="right"
                 />
@@ -443,13 +383,6 @@ export function PulseView({
                 </div>
               )}
             </div>
-
-            {result.camObservation && (
-              <div className="pulse-cam-read">
-                <span className="biz-tag">CAMERA VIEW</span>
-                <p>{result.camObservation}</p>
-              </div>
-            )}
 
             {result.directAnswer && (
               <div className="biz-summary-box">
@@ -524,7 +457,7 @@ export function PulseView({
             <h3>Simple daily check for your shop or studio.</h3>
             <p>
               {summary.count === 0
-                ? 'Start by clicking Try Shop / Try Freelance above, uploading a CSV, or texting a sale inside WhatsApp Mode.'
+                ? 'Start by clicking Try Shop / Try Freelance above, uploading a CSV, or texting a sale inside WhatsApp.'
                 : `Hit Check Now — ${coachName} inspects all ${summary.count} saved entries in your database and tells you exactly what needs attention first.`}
             </p>
           </div>

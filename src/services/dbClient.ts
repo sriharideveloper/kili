@@ -86,7 +86,7 @@ function headers(json = true): Record<string, string> {
 
 export async function fetchDbState(): Promise<DbState | null> {
   try {
-    const res = await fetch('/api/db/state', { headers: headers(false) });
+    const res = await fetch('/api/db/state', { credentials: 'include', headers: headers(false) });
     if (!res.ok) return null;
     return (await res.json()) as DbState;
   } catch {
@@ -97,6 +97,7 @@ export async function fetchDbState(): Promise<DbState | null> {
 export async function dbSaveProfile(patch: Partial<DbState['profile']>): Promise<boolean> {
   const res = await fetch('/api/db/profile', {
     method: 'PUT',
+    credentials: 'include',
     headers: headers(),
     body: JSON.stringify(patch),
   });
@@ -106,6 +107,7 @@ export async function dbSaveProfile(patch: Partial<DbState['profile']>): Promise
 export async function dbAddRecord(rec: Partial<DbRecord>): Promise<boolean> {
   const res = await fetch('/api/db/records', {
     method: 'POST',
+    credentials: 'include',
     headers: headers(),
     body: JSON.stringify(rec),
   });
@@ -115,6 +117,7 @@ export async function dbAddRecord(rec: Partial<DbRecord>): Promise<boolean> {
 export async function dbBulkImport(records: Array<Record<string, string | number>>, replace = false): Promise<boolean> {
   const res = await fetch('/api/db/records/bulk', {
     method: 'POST',
+    credentials: 'include',
     headers: headers(),
     body: JSON.stringify({ records, replace }),
   });
@@ -124,6 +127,7 @@ export async function dbBulkImport(records: Array<Record<string, string | number
 export async function dbUpdateRecord(id: string, patch: Partial<DbRecord>): Promise<boolean> {
   const res = await fetch(`/api/db/records/${encodeURIComponent(id)}`, {
     method: 'PATCH',
+    credentials: 'include',
     headers: headers(),
     body: JSON.stringify(patch),
   });
@@ -133,6 +137,7 @@ export async function dbUpdateRecord(id: string, patch: Partial<DbRecord>): Prom
 export async function dbDeleteRecord(id: string): Promise<boolean> {
   const res = await fetch(`/api/db/records/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    credentials: 'include',
     headers: headers(false),
   });
   return res.ok;
@@ -141,6 +146,7 @@ export async function dbDeleteRecord(id: string): Promise<boolean> {
 export async function dbSetFlawStatus(key: string, status: 'open' | 'resolved' | 'snoozed', recoveredAmount = 0): Promise<boolean> {
   const res = await fetch('/api/db/flaw', {
     method: 'POST',
+    credentials: 'include',
     headers: headers(),
     body: JSON.stringify({ key, status, recoveredAmount }),
   });
@@ -150,6 +156,7 @@ export async function dbSetFlawStatus(key: string, status: 'open' | 'resolved' |
 export async function dbSeedPreset(presetId: 'shop' | 'freelance'): Promise<DbState | null> {
   const res = await fetch('/api/db/seed', {
     method: 'POST',
+    credentials: 'include',
     headers: headers(),
     body: JSON.stringify({ presetId }),
   });
@@ -160,6 +167,7 @@ export async function dbSeedPreset(presetId: 'shop' | 'freelance'): Promise<DbSt
 export async function dbReset(): Promise<DbState | null> {
   const res = await fetch('/api/db/reset', {
     method: 'POST',
+    credentials: 'include',
     headers: headers(),
     body: '{}',
   });
@@ -176,6 +184,7 @@ export async function sendWhatsAppBridge(payload: {
 }): Promise<{ ok: boolean; reply: string; mode?: string; transcript?: string; savedRecord?: DbRecord | null }> {
   const res = await fetch('/api/whatsapp/send', {
     method: 'POST',
+    credentials: 'include',
     headers: headers(),
     body: JSON.stringify(payload),
   });
@@ -204,4 +213,62 @@ export async function fetchWhatsAppStatus(): Promise<{ webhookPath: string; meta
   } catch {
     return { webhookPath: '/api/whatsapp/webhook', metaConfigured: false, simulatorReady: true };
   }
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  provider: string;
+}
+
+export interface AuthMe {
+  authenticated: boolean;
+  user: AuthUser | null;
+  googleClientId: string | null;
+  emailProviderConfigured: boolean;
+}
+
+export async function fetchAuthMe(): Promise<AuthMe> {
+  try {
+    const res = await fetch('/api/auth/me', { credentials: 'include' });
+    if (!res.ok) throw new Error('err');
+    return (await res.json()) as AuthMe;
+  } catch {
+    return { authenticated: false, user: null, googleClientId: null, emailProviderConfigured: false };
+  }
+}
+
+export async function startEmailAuth(email: string): Promise<{ ok: boolean; demoCode?: string; error?: string }> {
+  const res = await fetch('/api/auth/email/start', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  return (await res.json().catch(() => ({ ok: false }))) as { ok: boolean; demoCode?: string; error?: string };
+}
+
+export async function verifyEmailAuth(email: string, code: string, name?: string): Promise<{ ok: boolean; user?: AuthUser; error?: string }> {
+  const res = await fetch('/api/auth/email/verify', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, code, name }),
+  });
+  return (await res.json().catch(() => ({ ok: false }))) as { ok: boolean; user?: AuthUser; error?: string };
+}
+
+export async function signInGoogle(credential: string): Promise<{ ok: boolean; user?: AuthUser; error?: string }> {
+  const res = await fetch('/api/auth/google', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credential }),
+  });
+  return (await res.json().catch(() => ({ ok: false }))) as { ok: boolean; user?: AuthUser; error?: string };
+}
+
+export async function logoutAuth(): Promise<void> {
+  await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
 }

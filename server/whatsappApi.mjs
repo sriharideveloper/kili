@@ -8,6 +8,7 @@
  *  - Fast 0-token regex parser for instant shop entries ("sold 4 cold brews 800", "milk waste 450", "paid 92500")
  *  - Persists every message & every transaction straight into server/db.mjs!
  */
+import { getTenantId } from './auth.mjs';
 import { addRecord, addWhatsAppMessage, computeSummary, getDbState, updateRecord } from './db.mjs';
 import { handlePulseScan } from './pulseApi.mjs';
 
@@ -145,7 +146,7 @@ async function sendMetaWhatsAppReply(to, bodyText) {
   }
 }
 
-export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime, imageBase64, from = 'owner', language = 'en-IN' }) {
+export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime, imageBase64, from = 'owner', language = 'en-IN', tenantId = 'default' }) {
   let effectiveText = String(text || '').trim();
   let kind = 'text';
   let mediaLabel = null;
@@ -157,8 +158,8 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
     mediaLabel = 'Voice note (Saaras v4)';
     if (!apiKey) {
       const reply = 'Voice notes need a Sarvam API key configured.';
-      await addWhatsAppMessage({ direction: 'in', kind, from, text: '[Voice note]', mediaLabel });
-      const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply });
+      await addWhatsAppMessage({ direction: 'in', kind, from, text: '[Voice note]', mediaLabel }, tenantId);
+      const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply }, tenantId);
       return { ok: false, reply, transcript: '', message: out };
     }
     const transcript = await transcribeVoiceWithSaaras(apiKey, audioBase64, audioMime, language);
@@ -176,10 +177,10 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
       from,
       text: effectiveText || '[Sent a bill / document photo]',
       mediaLabel,
-    });
+    }, tenantId);
     if (!apiKey) {
       const reply = 'Photo reading needs a Sarvam API key.';
-      const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply });
+      const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply }, tenantId);
       return { ok: false, reply, message: out };
     }
     const parsed = await parseBillPhotoWithGemma(apiKey, imageBase64, effectiveText);
@@ -194,7 +195,7 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
         status: parsed.type === 'invoice' ? 'pending' : 'paid',
         note: parsed.gst ? `GST ₹${parsed.gst}` : parsed.summary || '',
         source: 'whatsapp_doc',
-      });
+      }, tenantId);
     }
     const reply = total > 0
       ? `✅ Saved "${parsed.vendor}" — ₹${total.toLocaleString('en-IN')}${parsed.gst ? ` (GST ₹${parsed.gst})` : ''} to your records.${parsed.flag ? `\n⚠️ Watch out: ${parsed.flag}` : ''}`
@@ -206,7 +207,7 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
       text: reply,
       action: total > 0 ? 'record_added' : 'doc_read',
       recordId: recOut?.record?.id || null,
-    });
+    }, tenantId);
     if (from !== 'owner') void sendMetaWhatsAppReply(from, reply);
     return { ok: true, reply, savedRecord: recOut?.record || null, dbSummary: recOut?.summary, message: out, mode: 'gemma4 doc OCR' };
   }
@@ -218,11 +219,11 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
     from,
     text: effectiveText || '[Empty message]',
     mediaLabel,
-  });
+  }, tenantId);
 
   if (!effectiveText) {
     const reply = 'Didn’t catch that clearly — send a text like "Sold 4 lattes ₹800", a voice note, or a bill photo.';
-    const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply });
+    const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply }, tenantId);
     return { ok: true, reply, message: out };
   }
 
@@ -230,7 +231,7 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
   const fast = parseFastZeroTokenEntry(effectiveText);
   if (fast) {
     if (fast.kind === 'payment') {
-      const state = await getDbState();
+      const state = await getDbState(tenantId);
       const firstWord = effectiveText.split(/\s+/)[0].toLowerCase();
       const match = state.records.find(
         (r) =>
@@ -238,39 +239,40 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
           (r.item.toLowerCase().includes(firstWord) || Math.abs(r.amount - fast.amount) < 5),
       );
       if (match) {
-        const updated = await updateRecord(match.id, { status: 'paid', days_due: 0 });
+        const updated = await updateRecord(match.id, { status: 'paid', days_due: 0 }, tenantId);
         const reply = `✅ Marked "${match.item}" as PAID (₹${match.amount.toLocaleString('en-IN')}). Remaining overdue: ₹${updated.summary.overdue.toLocaleString('en-IN')}.`;
-        const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'marked_paid', recordId: match.id });
+        const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'marked_paid', recordId: match.id }, tenantId);
         if (from !== 'owner') void sendMetaWhatsAppReply(from, reply);
         return { ok: true, reply, savedRecord: updated.record, dbSummary: updated.summary, message: out, mode: tokensMode, transcript: kind === 'voice' ? effectiveText : undefined };
       }
-      const added = await addRecord({ item: `Payment: ${effectiveText.slice(0, 48)}`, type: 'sale', amount: fast.amount, cost: 0, status: 'paid', source: 'whatsapp' });
+      const added = await addRecord({ item: `Payment: ${effectiveText.slice(0, 48)}`, type: 'sale', amount: fast.amount, cost: 0, status: 'paid', source: 'whatsapp' }, tenantId);
       const reply = `✅ Logged ₹${fast.amount.toLocaleString('en-IN')} payment received. Total revenue: ₹${added.summary.revenue.toLocaleString('en-IN')}.`;
-      const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'record_added', recordId: added.record.id });
+      const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'record_added', recordId: added.record.id }, tenantId);
       return { ok: true, reply, savedRecord: added.record, dbSummary: added.summary, message: out, mode: tokensMode, transcript: kind === 'voice' ? effectiveText : undefined };
     }
 
-    const added = await addRecord(fast.record);
+    const added = await addRecord(fast.record, tenantId);
     const label = fast.record.type === 'waste' ? 'waste' : fast.record.type === 'expense' ? 'expense' : fast.record.type === 'invoice' ? 'pending invoice' : 'sale';
     const val = fast.record.amount || fast.record.cost || fast.record.waste;
     const reply = `✅ Saved ${label}: "${fast.record.item}" (₹${val.toLocaleString('en-IN')}) to your DB.\n📊 Overdue: ₹${added.summary.overdue.toLocaleString('en-IN')} · Revenue: ₹${added.summary.revenue.toLocaleString('en-IN')}`;
-    const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'record_added', recordId: added.record.id });
+    const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'record_added', recordId: added.record.id }, tenantId);
     if (from !== 'owner') void sendMetaWhatsAppReply(from, reply);
     return { ok: true, reply, savedRecord: added.record, dbSummary: added.summary, message: out, mode: tokensMode, transcript: kind === 'voice' ? effectiveText : undefined };
   }
 
   // 4) Otherwise run Live Pulse over the real DB (uses SHA-256 cache for 0-token repeat checks!)
   if (!apiKey) {
-    const db = await getDbState();
+    const db = await getDbState(tenantId);
     const s = computeSummary(db.records);
     const reply = `📊 ${db.profile.name}: ${s.count} entries · ₹${s.revenue.toLocaleString('en-IN')} billed · ₹${s.overdue.toLocaleString('en-IN')} overdue (${s.overdueCount}) · ₹${s.waste.toLocaleString('en-IN')} waste.`;
-    const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'quick_stats' });
+    const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'quick_stats' }, tenantId);
     return { ok: true, reply, message: out, mode: '0-token DB summary' };
   }
 
-  const state = await getDbState();
+  const state = await getDbState(tenantId);
   const scan = await handlePulseScan({
     apiKey,
+    tenantId,
     body: {
       question: effectiveText,
       records: state.records,
@@ -283,7 +285,7 @@ export async function processWhatsAppTurn({ apiKey, text, audioBase64, audioMime
   const p = scan.payload || {};
   const topFlaw = Array.isArray(p.flaws) && p.flaws[0] ? `\n⚠️ Top issue: ${p.flaws[0].title} (${p.flaws[0].rupeeImpact})` : '';
   const reply = `${p.spokenBrief || p.pulseHeadline || 'Pulse checked.'}${topFlaw}${p.nextMove ? `\n👉 Next: ${p.nextMove}` : ''}${p.cached ? '\n⚡ (0 tokens · cached)' : ''}`;
-  const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'pulse_reply' });
+  const out = await addWhatsAppMessage({ direction: 'out', kind: 'text', from: 'kili', text: reply, action: 'pulse_reply' }, tenantId);
   if (from !== 'owner') void sendMetaWhatsAppReply(from, reply);
   return {
     ok: true,
@@ -330,6 +332,7 @@ export async function handleWhatsAppWebhook(req, res, url, apiKey, readJson, sen
   // In-app WhatsApp Live Bridge / Simulator (supports text, voice audioBase64, doc imageBase64!)
   if (url.pathname === '/api/whatsapp/send' && req.method === 'POST') {
     const body = await readJson(req);
+    const tenantId = getTenantId(req);
     const out = await processWhatsAppTurn({
       apiKey,
       text: body.text,
@@ -338,6 +341,7 @@ export async function handleWhatsAppWebhook(req, res, url, apiKey, readJson, sen
       imageBase64: body.imageBase64,
       from: body.from || 'owner',
       language: body.language || 'en-IN',
+      tenantId,
     });
     sendJson(res, 200, out);
     return true;
