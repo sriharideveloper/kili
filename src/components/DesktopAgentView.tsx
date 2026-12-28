@@ -593,7 +593,7 @@ export function DesktopAgentView({
           <textarea
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
-            placeholder="Tell Open Skydive what to point at, verify, or execute on screen…"
+            placeholder="Bring your target app (e.g. Paint, Excel) to front, then tell kili what to point at or do…"
             rows={2}
             className="rail-textarea"
             onKeyDown={(e) => {

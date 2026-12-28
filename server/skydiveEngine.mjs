@@ -551,6 +551,16 @@ export async function runSkydiveStep(apiKey, body) {
     screenHeight: 1080,
     cursor: { x: 960, y: 540, nx: 500, ny: 500 },
   };
+  // Clear any prior floating overlay BEFORE capturing so Clef never sees its own old annotations!
+  if (showOverlay) {
+    try {
+      clearDesktopOverlay({ keepActive: false, statusText: '' });
+      await new Promise((r) => setTimeout(r, 65));
+    } catch {
+      // non-fatal
+    }
+  }
+
   const needsCapture = !imageBase64 || imageBase64.length < 128;
   try {
     const cap = await captureDesktop({ maxWidth: 960, quality: 62, saveForOcr: true });
@@ -568,6 +578,33 @@ export async function runSkydiveStep(apiKey, body) {
     }
   } catch {
     // continue gracefully
+  }
+
+  // Self-window mirror guard: refuse to click inside kili's own tab (prevents hall-of-mirrors loop!)
+  const isLookingAtSelf =
+    /kili\s*[—–-]\s*open skydive|localhost:4173/i.test(windowTitle) &&
+    !/\bkili\b/i.test(goal);
+  if (isLookingAtSelf && mode === 'control' && needsCapture) {
+    const msg =
+      "I'm looking at my own kili window — clicking here would just loop! Click the app you want me to control (like MS Paint on your taskbar), or ask this in the Companion tab to create or draw directly.";
+    return {
+      status: 200,
+      payload: {
+        thought: 'Stopped self-capture loop (foreground window is kili itself).',
+        spoken: msg,
+        status: 'need_info',
+        overlays: [],
+        cursor: null,
+        actions: [],
+        executed: [{ ok: false, skipped: true, summary: 'Foreground window is kili itself — switch to your target app first.' }],
+        model: plannerModel,
+        latencyMs: Date.now() - startedAt,
+        screenshot: imageBase64 ? `data:image/jpeg;base64,${imageBase64}` : '',
+        screenWidth: screenMeta.screenWidth,
+        screenHeight: screenMeta.screenHeight,
+        clef: null,
+      },
+    };
   }
 
   // 2. Run Windows WinRT OCR (exact text + bounding boxes!) AND Sarvam Clef 27B IN PARALLEL!
@@ -785,15 +822,17 @@ export async function runSkydiveStep(apiKey, body) {
     guard = await guardActionsWithClef(apiKey, { goal, actions: rawActions, imageBase64 });
   }
 
-  // Push live overlays to real transparent Windows desktop overlay
+  // Push live overlays to real transparent Windows desktop overlay (crisp <=48 char label)
   if (showOverlay && (overlays.length > 0 || cursor)) {
+    const rawStatus =
+      guard?.ok && guard.riskLevel === 'confirm_needed'
+        ? `Approval · ${guard.actionSummary}`
+        : thought || goal;
+    const cleanStatus = rawStatus.length > 48 ? `${rawStatus.slice(0, 45).trim()}…` : rawStatus;
     pushDesktopOverlay({
       overlays,
       cursor,
-      statusText:
-        guard?.ok && guard.riskLevel === 'confirm_needed'
-          ? `Clef approval · ${guard.actionSummary.slice(0, 36)}`
-          : thought || goal.slice(0, 48),
+      statusText: cleanStatus,
       active: status !== 'done',
       ttlSeconds: status === 'done' ? 4.5 : 8.5,
     });
