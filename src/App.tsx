@@ -28,6 +28,7 @@ import {
   type CoachProfile,
 } from './data/coachProfiles';
 import { playCheckpointChime, playDropLaunch, playPrismAlert, playSafeLandingFanfare } from './engine/sfx';
+import { useCameraPresence } from './hooks/useCameraPresence';
 import { useLiveVoice } from './hooks/useLiveVoice';
 import { useSimliAvatar } from './hooks/useSimliAvatar';
 import {
@@ -188,6 +189,7 @@ export default function App() {
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const [screenActive, setScreenActive] = useState(false);
   const [pipWindow, setPipWindow] = useState<Window | null>(null);
+  const cam = useCameraPresence();
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const simliBoxRef = useRef<HTMLDivElement | null>(null);
@@ -383,6 +385,7 @@ export default function App() {
       setCaption('Thinking…');
 
       const snap = screenActive ? captureScreenSnapshot() : null;
+      const camSnap = cam.enabled ? cam.captureSnapshot() : null;
       const res = await sendJarvisMessage({
         message: text,
         language,
@@ -395,6 +398,7 @@ export default function App() {
         stats,
         history: historyForApi,
         imageBase64: snap,
+        cameraBase64: camSnap,
       });
 
       setThinking(false);
@@ -455,7 +459,7 @@ export default function App() {
       ]);
       void speak(res.spoken);
     },
-    [thinking, screenActive, captureScreenSnapshot, language, coach, brainMode, strictSafety, autoScreen, activeAnchor, parkingLot, stats, historyForApi, muted, timerPresetMin, awardXp, speak],
+    [thinking, screenActive, captureScreenSnapshot, cam.enabled, cam.captureSnapshot, language, coach, brainMode, strictSafety, autoScreen, activeAnchor, parkingLot, stats, historyForApi, muted, timerPresetMin, awardXp, speak],
   );
 
   const handleShellApproval = useCallback(
@@ -798,7 +802,29 @@ export default function App() {
                   <span>{liveMicEnabled ? 'Mic Live' : 'Talk Live'}</span>
                 </button>
               </div>
-              {(simli.error || micError) && <p className="micro-error">{simli.error || micError}</p>}
+              <button
+                type="button"
+                className={`btn-secondary btn-cam-row ${cam.enabled ? 'is-live' : ''}`}
+                onClick={() => void cam.toggle()}
+              >
+                <EyeIcon />
+                <span>
+                  {cam.enabled
+                    ? `Cam ON · ${cam.presence === 'away' ? 'Away' : 'With You'} (0-tok idle)`
+                    : 'See Me (Optional Cam · Token-Efficient)'}
+                </span>
+              </button>
+              {cam.enabled && (
+                <video
+                  ref={cam.videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="self-cam-preview"
+                  aria-label="Your optional body-doubling camera preview"
+                />
+              )}
+              {(simli.error || micError || cam.error) && <p className="micro-error">{simli.error || micError || cam.error}</p>}
             </section>
 
             {/* Right Column — Focus Anchor, Quick Actions, Conversational Stream */}

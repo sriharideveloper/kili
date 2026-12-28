@@ -94,6 +94,7 @@ export async function sendJarvisMessage(params: {
   stats: { xp: number; streak: number; completed: number };
   history: CoachMessage[];
   imageBase64?: string | null;
+  cameraBase64?: string | null;
 }): Promise<JarvisResponse> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const key = getSessionApiKey();
@@ -117,6 +118,7 @@ export async function sendJarvisMessage(params: {
         stats: params.stats,
         history: params.history.slice(-12),
         imageBase64: params.imageBase64 || undefined,
+        cameraBase64: params.cameraBase64 || undefined,
       }),
     });
 

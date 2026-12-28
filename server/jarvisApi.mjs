@@ -232,24 +232,32 @@ export async function handleJarvisRequest({ apiKey, body }) {
     ? body.parkingLot.map((p) => String(p).slice(0, 120)).slice(0, 10)
     : [];
   const stats = body.stats && typeof body.stats === 'object' ? body.stats : null;
+  const historyLimit = requestedBrain === 'deep' ? 10 : 6;
+  const historyCharCap = requestedBrain === 'deep' ? 800 : 420;
   const history = Array.isArray(body.history)
     ? body.history
         .filter((h) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string')
-        .slice(-12)
-        .map((h) => ({ role: h.role, content: h.content.slice(0, 900) }))
+        .slice(-historyLimit)
+        .map((h) => ({ role: h.role, content: h.content.slice(0, historyCharCap) }))
     : [];
 
+  // Compact token-efficient vision: screen OR webcam only read when explicitly attached or asked!
   const rawImage = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
   let imageBase64 = rawImage.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  const rawCam = typeof body.cameraBase64 === 'string' ? body.cameraBase64.trim() : '';
+  const cameraBase64 = rawCam.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+  const asksAboutSelf = /\b(see me|look at me|my face|my posture|how do i look|tired|am i|what am i holding|camera|webcam)\b/i.test(message);
+
   const autoScreenRequested =
     !imageBase64 &&
+    !asksAboutSelf &&
     body.autoScreen !== false &&
     /\b(my screen|on screen|this screen|looking at|see my|what is open|this error|this page|this window|click |highlight )\b/i.test(message);
 
-  // Auto-capture live Windows desktop in ~45-200ms when user talks about their screen (no manual share needed!)
   if (autoScreenRequested && process.platform === 'win32') {
     try {
-      const cap = await captureDesktop({ maxWidth: 960, quality: 65 });
+      // Compact 720px @ q58 cuts vision token count by ~55% while staying readable!
+      const cap = await captureDesktop({ maxWidth: 720, quality: 58 });
       if (cap?.ok && cap.imageBase64) {
         imageBase64 = cap.imageBase64;
       }
@@ -257,13 +265,16 @@ export async function handleJarvisRequest({ apiKey, body }) {
       // non-fatal
     }
   }
-  const hasImage = imageBase64.length > 200;
+  const hasScreen = imageBase64.length > 200;
+  const hasCam = cameraBase64.length > 200 && asksAboutSelf;
+  const hasImage = hasScreen || hasCam;
   const strictAsk = Boolean(body.strictSafety);
 
-  // Skip extra Prism network hop when user explicitly chose Fast or Deep (saves ~322ms!)
-  const [prism, screenObservation] = await Promise.all([
+  // Skip extra Prism hop when user chose Fast/Deep (saves tokens + ~322ms!)
+  const [prism, screenObservation, camObservation] = await Promise.all([
     requestedBrain === 'auto' ? classifyIntentWithPrism(apiKey, message, activeAnchor) : Promise.resolve(null),
-    hasImage ? observeScreenWithGemma(apiKey, imageBase64, message) : Promise.resolve(''),
+    hasScreen ? observeScreenWithGemma(apiKey, imageBase64, message) : Promise.resolve(''),
+    hasCam ? observeScreenWithGemma(apiKey, cameraBase64, `Webcam snapshot of the user: ${message}`) : Promise.resolve(''),
   ]);
 
   const workspaceFiles = listWorkspaceFiles();
@@ -301,7 +312,8 @@ export async function handleJarvisRequest({ apiKey, body }) {
     `- Workspace files: ${workspaceFiles.length ? workspaceFiles.map((f) => `${f.name} (${f.size}B)`).join(', ') : 'none'}`,
     `- Focus anchor: "${activeAnchor || 'None'}" | Parked thoughts: ${JSON.stringify(parkingLot)}`,
     stats ? `- Stats: Level ${Math.floor((Number(stats.xp) || 0) / 100) + 1}, ${Number(stats.xp) || 0} XP, ${Number(stats.completed) || 0} done` : '',
-    screenObservation ? `- Live screen observation (gemma4 vision): ${screenObservation}` : '',
+    screenObservation ? `- Screen observation: ${screenObservation}` : '',
+    camObservation ? `- Webcam observation of user: ${camObservation}` : '',
     '',
     'GENERAL PRINCIPLES:',
     '- Reason from first principles. NEVER act like a narrow menu of canned commands — you have real universal primitives (`run_shell`, file tools, web research, Python/Node execution, app/browser launchers, and `delegate_desktop` GUI control).',

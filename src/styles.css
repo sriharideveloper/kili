@@ -267,7 +267,8 @@ a { color: inherit; }
   font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 600;
-  max-width: 150px;
+  max-width: 176px;
+  white-space: nowrap;
   outline: none;
   cursor: pointer;
 }
@@ -729,6 +730,21 @@ a { color: inherit; }
   letter-spacing: 0.06em;
   color: var(--green);
   text-transform: uppercase;
+}
+
+.btn-cam-row {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.self-cam-preview {
+  width: 100%;
+  height: 92px;
+  object-fit: cover;
+  transform: scaleX(-1);
+  border: 1px solid var(--hair);
+  background: var(--ink);
+  margin-top: 8px;
 }
 
 .avatar-actions-pair {
