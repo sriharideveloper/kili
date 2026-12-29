@@ -1,25 +1,27 @@
 /**
- * kili · TANDEM — Fool-Proof Speculative Parallel Streaming Computer-Use Engine
- * (server/tandemEngine.mjs)
+ * kili · TANDEM v2 — Hyperintelligent Auto-Routing SSE Engine (server/tandemEngine.mjs)
  *
- * Orchestrates 5 live-benchmarked Sarvam models IN TANDEM over ONE persistent SSE stream:
- *   t ~45ms  : BitBlt frame (with resolution-independent dHash) + Win32 UI tree + Chrome CDP DOM map
- *   t ~500ms : gemma4 instant 1-line scene narration (zero dead air!)
- *   t ~500ms : clef 27B calibrated safety/dialog/progress gate
- *   t ~1.2s  : qwen38-27b GUI grounding + batched 1-4 macro plan (or glm5.3-flash on CDP DOM)
- *   Exec     : Validated, clamped, loop-guarded batch -> smart settle wait -> dHash/title/URL verify
- *   On miss  : Escalates ONCE to deepseekv4.1-flash-1017-interactive (deep multimodal re-plan!)
+ * One simple prompt in -> chooses the smartest strategy automatically:
+ *   - ANSWER   : Screen Q&A, invoice/GST checks, error analysis, phishing/safety triage (never touches mouse!)
+ *   - CREATE   : Writes real HTML/CSV/MD/code deliverables, pre-fills Gmail drafts, runs web searches, saves memory
+ *   - AUTOMATE : Multi-step Chrome CDP + Win32 GUI execution with live mission checklist & self-critique recovery
  *
- * Hardening guarantees:
- *   - AbortController wired from client Stop/disconnect into EVERY in-flight Sarvam call
- *   - Hard per-lane timeouts + 1 transient retry on 429/502/503/timeout for planners
- *   - Resolution- & quality-independent perceptual dHash + window title + CDP URL diffing
- *   - Strict URL scheme guard, coordinate range validation, kili self-click protection
- *   - Explicit Ask-mode pause (never silent skip) + automatic cleanup (overlay clear + release_all)
- *   - Single guaranteed `done` event + SSE keepalive heartbeat + honest cloud-mode guard
+ * Orchestrates 5 live-benchmarked Sarvam models IN TANDEM inside ONE SSE stream:
+ *   - gemma4                              (~500ms) : instant 1-line eyes narration + fast JSON fallback
+ *   - clef                                (~475ms) : calibrated done/blocker/safety gate
+ *   - glm5.3-flash                        (~400ms) : rapid Chrome CDP DOM & text reasoning
+ *   - qwen38-27b                          (~1.2s)  : primary GUI grounding & screen Q&A
+ *   - deepseekv4.1-flash-1017-interactive (~1.5s)  : deep screen analysis & self-critique recovery planner
  */
 import crypto from 'node:crypto';
-import { executeOpenApp, executeOpenUrl } from './agentActions.mjs';
+import {
+  executeDraftEmail,
+  executeOpenApp,
+  executeOpenInIde,
+  executeOpenUrl,
+  executeSearchWeb,
+  executeWriteCode,
+} from './agentActions.mjs';
 import { getCdpDomMap, runCdpAction } from './cdpDriver.mjs';
 import {
   captureDesktop,
@@ -28,7 +30,7 @@ import {
   pushDesktopOverlay,
   runDesktopAction,
 } from './desktopDriver.mjs';
-import { appendTurn, getMemoryContext } from './memoryStore.mjs';
+import { appendTurn, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { recordAudit } from './safetyNet.mjs';
 
 const SARVAM_BASE = 'https://api.sarvam.ai';
@@ -45,6 +47,11 @@ const ALLOWED_ACTIONS = new Set([
   'scroll',
   'open_app',
   'open_url',
+  'open_ide',
+  'search_web',
+  'draft_email',
+  'write_file',
+  'remember',
   'wait',
 ]);
 const COORD_ACTIONS = new Set(['click', 'double_click', 'right_click', 'move']);
@@ -119,6 +126,14 @@ function isKiliWindow(title) {
   return /\bkili\b.*(open skydive|desktop|business|pulse)|localhost:4173|127\.0\.0\.1:4173|localhost:5173/.test(t);
 }
 
+function isPureQuestionGoal(goal) {
+  const g = goal.trim().toLowerCase();
+  if (/\b(click|open|launch|type|press|draft|write|build|create|make|save|search|google|remember|switch|scroll|go to|navigate)\b/.test(g)) {
+    return false;
+  }
+  return /^(what|whats|what's|who|where|when|why|how|explain|describe|inspect|read|check|review|summarize|audit|analyze|analyse|is this|is it|tell me)\b/.test(g) || g.endsWith('?');
+}
+
 function isDangerousAction(act) {
   const a = String(act?.action || '').toLowerCase();
   if (a === 'hotkey') {
@@ -126,6 +141,9 @@ function isDangerousAction(act) {
     if (/alt\+f4|win\+r|win\+l|ctrl\+alt\+del|ctrl\+shift\+esc|ctrl\+w/.test(keys)) return true;
   }
   if (a === 'type' && act.pressEnter && /\b(delete|drop table|rm -rf|format |shutdown|pay|confirm order|send money)\b/i.test(String(act.text || ''))) {
+    return true;
+  }
+  if (a === 'write_file' && /\.(bat|cmd|ps1|vbs|exe|sh)$/i.test(String(act.filename || ''))) {
     return true;
   }
   if ((a === 'cdp_navigate' || a === 'open_url') && !normalizeSafeUrl(act.url)) return true;
@@ -138,6 +156,9 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
   if (action === 'left_click') action = 'click';
   if (action === 'press_hotkey') action = 'hotkey';
   if (action === 'launch_app') action = 'open_app';
+  if (action === 'write_code' || action === 'create_file' || action === 'save_file') action = 'write_file';
+  if (action === 'compose_email' || action === 'email') action = 'draft_email';
+  if (action === 'google' || action === 'search') action = 'search_web';
   if (!ALLOWED_ACTIONS.has(action)) return { ok: false, reason: `unsupported:${action}` };
 
   if (COORD_ACTIONS.has(action)) {
@@ -147,10 +168,7 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 2 || x > 998 || y < 2 || y > 998) {
       return { ok: false, reason: 'invalid_coords' };
     }
-    return {
-      ok: true,
-      action: { action, x: Math.round(x), y: Math.round(y) },
-    };
+    return { ok: true, action: { action, x: Math.round(x), y: Math.round(y) } };
   }
 
   if (action === 'open_url' || action === 'cdp_navigate') {
@@ -166,6 +184,56 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
     const app = String(raw.app || raw.target || '').trim().slice(0, 64);
     if (!app) return { ok: false, reason: 'missing_app' };
     return { ok: true, action: { action, app } };
+  }
+
+  if (action === 'open_ide') {
+    return {
+      ok: true,
+      action: { action, filename: String(raw.filename || '').slice(0, 80), ide: raw.ide === 'cursor' ? 'cursor' : 'vscode' },
+    };
+  }
+
+  if (action === 'search_web') {
+    const query = String(raw.query || raw.text || '').trim().slice(0, 220);
+    if (!query) return { ok: false, reason: 'missing_query' };
+    return { ok: true, action: { action, query, browser: raw.browser === 'edge' ? 'edge' : 'chrome' } };
+  }
+
+  if (action === 'draft_email') {
+    const subject = String(raw.subject || '').trim().slice(0, 160);
+    const body = String(raw.body || raw.text || '').trim().slice(0, 3000);
+    if (!subject && !body) return { ok: false, reason: 'missing_email_content' };
+    return {
+      ok: true,
+      action: {
+        action,
+        to: String(raw.to || '').trim().slice(0, 160),
+        subject: subject || 'Draft from kili',
+        body,
+        browser: raw.browser === 'edge' ? 'edge' : 'chrome',
+      },
+    };
+  }
+
+  if (action === 'write_file') {
+    const content = String(raw.content || '');
+    if (content.length < 4) return { ok: false, reason: 'empty_file' };
+    const filename = String(raw.filename || 'kili_output.html').trim().slice(0, 64) || 'kili_output.html';
+    return {
+      ok: true,
+      action: {
+        action,
+        filename,
+        content: content.slice(0, 48000),
+        openInBrowser: raw.openInBrowser !== false,
+      },
+    };
+  }
+
+  if (action === 'remember') {
+    const fact = String(raw.fact || raw.text || '').trim().slice(0, 220);
+    if (!fact) return { ok: false, reason: 'missing_fact' };
+    return { ok: true, action: { action, fact } };
   }
 
   if (action === 'cdp_click') {
@@ -296,7 +364,7 @@ async function runClefGate(apiKey, imageBase64, goal, parentSignal) {
           },
           blocked: {
             type: 'choice',
-            instructions: 'Is there a blocker on screen?',
+            instructions: 'Is there a blocker or safety risk on screen?',
             criteria: {
               clear: 'Normal screen ready for action',
               own_app: 'Showing kili localhost:4173 itself',
@@ -322,10 +390,10 @@ async function runClefGate(apiKey, imageBase64, goal, parentSignal) {
   }
 }
 
-async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBase64, parentSignal, attempt = 1 }) {
+async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBase64, parentSignal, maxTokens, attempt = 1 }) {
   const t0 = Date.now();
   const useImg = Boolean(imageBase64) && model !== 'glm5.3-flash' && model !== 'glm5.3';
-  const timeoutMs = model.includes('deepseek') ? 22000 : 14000;
+  const timeoutMs = model.includes('deepseek') ? 26000 : 16000;
   const { signal, cleanup } = makeLinkedSignal(parentSignal, timeoutMs);
   const content = useImg
     ? [
@@ -344,22 +412,24 @@ async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBas
           { role: 'system', content: systemPrompt },
           { role: 'user', content },
         ],
-        temperature: 0.1,
-        max_tokens: model.includes('deepseek') ? 1800 : 1000,
+        temperature: 0.12,
+        max_tokens: maxTokens || (model.includes('deepseek') ? 2600 : 1800),
       }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok && attempt === 1 && !parentSignal?.aborted && (res.status === 429 || res.status === 502 || res.status === 503)) {
       cleanup();
       await new Promise((r) => setTimeout(r, 350 + Math.floor(Math.random() * 250)));
-      if (parentSignal?.aborted) return { ok: false, model, ms: Date.now() - t0, parsed: null, error: 'aborted' };
-      return callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBase64, parentSignal, attempt: 2 });
+      if (parentSignal?.aborted) return { ok: false, model, ms: Date.now() - t0, parsed: null, raw: '', error: 'aborted' };
+      return callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBase64, parentSignal, maxTokens, attempt: 2 });
     }
+    const raw = String(data?.choices?.[0]?.message?.content || '');
     return {
       ok: res.ok,
       model,
       ms: Date.now() - t0,
-      parsed: parseJson(data?.choices?.[0]?.message?.content || ''),
+      parsed: parseJson(raw),
+      raw,
       error: data?.error?.message || (!res.ok ? `HTTP ${res.status}` : undefined),
     };
   } catch (err) {
@@ -368,7 +438,7 @@ async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBas
       cleanup();
       await new Promise((r) => setTimeout(r, 250));
       if (!parentSignal?.aborted) {
-        return callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBase64, parentSignal, attempt: 2 });
+        return callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBase64, parentSignal, maxTokens, attempt: 2 });
       }
     }
     return {
@@ -376,6 +446,7 @@ async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBas
       model,
       ms: Date.now() - t0,
       parsed: null,
+      raw: '',
       error: isAbort ? 'aborted' : err instanceof Error ? err.message : 'net error',
     };
   } finally {
@@ -385,23 +456,44 @@ async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBas
 
 async function execAction(act) {
   const t = String(act?.action || '').toLowerCase();
-  if (t === 'cdp_click' || t === 'cdp_type' || t === 'cdp_navigate') return runCdpAction(act);
-  if (t === 'open_app') return executeOpenApp(String(act.app || act.target || ''));
-  if (t === 'open_url') return executeOpenUrl(String(act.url || ''), act.browser || 'chrome');
-  if (['click', 'double_click', 'right_click', 'move', 'type', 'hotkey', 'scroll', 'wait'].includes(t)) {
-    return runDesktopAction({ ...act, action: t });
+  if (t === 'cdp_click' || t === 'cdp_type' || t === 'cdp_navigate') return { result: await runCdpAction(act), artifact: null };
+  if (t === 'open_app') return { result: await executeOpenApp(String(act.app || act.target || '')), artifact: null };
+  if (t === 'open_url') return { result: await executeOpenUrl(String(act.url || ''), act.browser || 'chrome'), artifact: null };
+  if (t === 'open_ide') return { result: await executeOpenInIde({ filename: act.filename, ide: act.ide }), artifact: null };
+  if (t === 'search_web') {
+    const r = await executeSearchWeb(act.query, act.browser || 'chrome');
+    return { result: r, artifact: r.ok ? { kind: 'search', label: `Search: ${act.query.slice(0, 32)}`, url: r.url } : null };
   }
-  return { ok: false, error: `Unsupported action: ${t}` };
+  if (t === 'draft_email') {
+    const r = await executeDraftEmail({ to: act.to, subject: act.subject, body: act.body, browser: act.browser || 'chrome' });
+    return { result: r, artifact: r.ok ? { kind: 'email', label: `Draft: ${act.subject.slice(0, 34)}`, detail: act.to || 'Gmail Compose' } : null };
+  }
+  if (t === 'write_file') {
+    const r = await executeWriteCode({ filename: act.filename, content: act.content, openInBrowser: act.openInBrowser !== false });
+    return {
+      result: r,
+      artifact: r.ok ? { kind: 'file', label: r.filename || act.filename, url: `/workspace/${encodeURIComponent(r.filename || act.filename)}` } : null,
+    };
+  }
+  if (t === 'remember') {
+    const r = rememberFact(act.fact);
+    return { result: { ok: Boolean(r?.ok), summary: `Remembered: ${act.fact}` }, artifact: { kind: 'memory', label: `Saved: ${act.fact.slice(0, 38)}` } };
+  }
+  if (['click', 'double_click', 'right_click', 'move', 'type', 'hotkey', 'scroll', 'wait'].includes(t)) {
+    return { result: await runDesktopAction({ ...act, action: t }), artifact: null };
+  }
+  return { result: { ok: false, error: `Unsupported action: ${t}` }, artifact: null };
 }
 
 function actionSig(act) {
   const a = String(act?.action || '').toLowerCase();
-  if (COORD_ACTIONS.has(a)) {
-    // Bucket within 12px so tiny model jitter doesn't defeat loop protection
-    return `${a}(${Math.round(Number(act.x) / 12) * 12},${Math.round(Number(act.y) / 12) * 12})`;
-  }
+  if (COORD_ACTIONS.has(a)) return `${a}(${Math.round(Number(act.x) / 12) * 12},${Math.round(Number(act.y) / 12) * 12})`;
   if (a === 'open_app') return `open_app:${String(act.app || '').toLowerCase()}`;
   if (a === 'open_url' || a === 'cdp_navigate') return `${a}:${String(act.url || '').toLowerCase()}`;
+  if (a === 'search_web') return `search:${String(act.query || '').toLowerCase().slice(0, 30)}`;
+  if (a === 'write_file') return `file:${String(act.filename || '').toLowerCase()}`;
+  if (a === 'draft_email') return `email:${String(act.subject || '').toLowerCase().slice(0, 30)}`;
+  if (a === 'remember') return `mem:${String(act.fact || '').toLowerCase().slice(0, 30)}`;
   if (a === 'cdp_click') return `cdp_click:${String(act.selector || act.label || '').toLowerCase()}`;
   if (a === 'cdp_type') return `cdp_type:${String(act.selector || act.label || '').toLowerCase()}:${String(act.text || '').slice(0, 24)}`;
   return `${a}:${String(act.text || (Array.isArray(act.keys) ? act.keys.join('+') : act.keys) || '').slice(0, 24)}`;
@@ -411,13 +503,13 @@ function describeAction(act) {
   const a = String(act?.action || '').toLowerCase();
   if (a === 'hotkey') return `hotkey ${(Array.isArray(act.keys) ? act.keys.join('+') : act.keys)}`;
   if (a === 'open_url' || a === 'cdp_navigate') return `${a} ${String(act.url || '').slice(0, 50)}`;
+  if (a === 'write_file') return `create script ${act.filename}`;
   if (a === 'type') return `type "${String(act.text || '').slice(0, 30)}"${act.pressEnter ? '+Enter' : ''}`;
   return actionSig(act);
 }
 
 /**
- * Persistent SSE Tandem Execution Loop — runs multiple parallel-orchestrated steps
- * inside ONE open HTTP stream with live millisecond telemetry per model lane.
+ * Persistent SSE Tandem Execution Loop — simple one-box input, hyperintelligent multi-model brain.
  */
 export async function handleTandemStream({ req, res, apiKey, body }) {
   res.statusCode = 200;
@@ -453,28 +545,26 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
   const keepalive = setInterval(() => ssePing(res), 10000);
 
   try {
-    // Honest cloud guard: Vercel Linux has no desktop or local Chrome CDP
     if (process.platform !== 'win32') {
       finish({
         reason: 'cloud_only',
-        message: 'Live desktop control requires running kili locally on Windows (`npm start`). Cloud Business/Pulse/Records work right here!',
+        message: 'Live desktop control runs locally on Windows (`npm start`). All Business, Pulse, Records & Invoices tools work right here in the cloud.',
       });
       return;
     }
 
-    const goal = String(body.goal || '').trim().slice(0, 600);
+    const goal = String(body.goal || '').trim().slice(0, 700);
     const policy = ['guide', 'ask', 'act'].includes(body.policy) ? body.policy : 'act';
     const maxSteps = Math.max(1, Math.min(8, Number(body.maxSteps) || 5));
 
     if (!goal) {
-      finish({ reason: 'empty_goal', message: 'Enter a clear task first.' });
+      finish({ reason: 'empty_goal', message: 'Tell me anything to ask, draft, build, or automate.' });
       return;
     }
 
-    // Filler filter so stray "Okay." never triggers desktop actions
     const norm = goal.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
     if (/^(ok|okay|yeah|yep|yup|no|nope|um|uh|hmm|hm|wait|stop|cool|nice|alright|sure|thanks|thank you)$/.test(norm)) {
-      finish({ reason: 'filler', message: 'Listening — give me a specific task.' });
+      finish({ reason: 'filler', message: 'Listening — tell me what you need.' });
       return;
     }
 
@@ -486,28 +576,37 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       // non-fatal
     }
 
+    const questionHint = isPureQuestionGoal(goal);
     const executedSigs = new Set();
     const stepNotes = [];
+    let missionSteps = [];
     let stuckEscalated = false;
 
     const systemPrompt = [
-      'You are kili TANDEM — a surgical, zero-fluff Windows desktop agent.',
-      'RULES:',
-      '1. If CHROME CDP ELEMENTS are listed, ALWAYS use cdp_click / cdp_type / cdp_navigate with those exact selectors/labels.',
-      '2. To open websites or desktop apps, ALWAYS use open_url or open_app (NEVER click taskbar icons).',
-      '3. For visible GUI targets on screenshots, output EXACT normalized coordinates (2..998). Omit x/y if unsure — never guess the center.',
-      '4. NEVER target kili itself (localhost:4173 / 127.0.0.1:4173). NEVER repeat an action listed in ALREADY TRIED.',
-      '5. If the user only asked to describe/check/inspect, set done:true and actions:[].',
-      '6. Batch 1-4 crisp sequential steps. If blocked by login/captcha/payment, set done:true and actions:[].',
+      'You are kili TANDEM — a hyperintelligent Windows desktop & business AI Chief of Staff.',
+      'Be smart: ALWAYS pick the FASTEST, CLEANEST, MOST RELIABLE tool instead of fragile mouse clicks!',
+      'POWER TOOLS (preferred over clicking!):',
+      '- write_file: Build polished, self-contained HTML reports/calculators/dashboards/tables, CSV sheets, Markdown notes, or Python code straight into workspace and open live. ALWAYS use this for "build/make/create/compare/report/calculator/sheet".',
+      '- draft_email: Pre-fill a complete Gmail compose draft (to, subject, body). Never auto-send.',
+      '- search_web: Open a live Google search query in Chrome.',
+      '- remember: Save any lasting user preference/business detail ("always use Chrome", "my shop name is...").',
+      '- open_app / open_url / open_ide: Launch apps, URLs, or VS Code directly (NEVER click taskbar icons!).',
+      '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are listed.',
+      '- click / double_click / right_click / type / hotkey / scroll: Only when needed on visible GUI targets (exact normalized coords 2..998; omit x/y if unsure, never guess center).',
+      'MODE:',
+      '- Set "intent":"answer" when the user is just asking a question, checking an error/invoice/email, or describing the screen — put a thorough, crystal-clear answer in "answer" and leave "actions":[]!',
+      '- Set "intent":"create" when creating a file, drafting an email, saving memory, or searching.',
+      '- Set "intent":"automate" when controlling apps/browser.',
+      'RULES: NEVER target kili itself (localhost:4173 / 127.0.0.1:4173). NEVER repeat ALREADY TRIED actions. On step 1 of multi-step goals, return 2-4 crisp strings in "subgoals".',
       'Return ONLY raw JSON:',
-      '{"thought":"short factual line","spoken":"5-10 word update","done":false,"risk":"safe|confirm","cursor":{"label":"target"},"actions":[{"action":"cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|open_app|open_url|wait","selector":"","label":"","text":"","url":"","app":"","browser":"chrome","pressEnter":false,"keys":[],"ms":300}]}',
+      '{"intent":"answer|create|automate","thought":"brief factual line","spoken":"6-12 word natural spoken update","answer":"rich helpful answer when intent=answer (else empty)","subgoals":[],"done":false,"risk":"safe|confirm","cursor":{"label":""},"actions":[{"action":"write_file|draft_email|search_web|remember|open_app|open_url|open_ide|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|wait","filename":"","content":"","to":"","subject":"","body":"","query":"","fact":"","selector":"","label":"","text":"","url":"","app":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
     ].join('\n');
 
     for (let step = 1; step <= maxSteps && !aborted; step++) {
       const stepT0 = Date.now();
       sseWrite(res, 'step_start', { step, maxSteps });
 
-      // LANE 1: Parallel fast sensing (BitBlt + Win32 UI tree + Chrome CDP DOM)
+      // LANE 1: Parallel fast sensing
       const senseT0 = Date.now();
       const [cdpDom, uiTree, cap] = await Promise.all([
         getCdpDomMap(30).catch(() => ({ ok: false, elements: [], url: '', title: '', ms: 0 })),
@@ -531,17 +630,23 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         elements: cdpDom.elements?.length || 0,
       });
 
-      if (!cap?.ok && !hasCdp) {
-        finish({ reason: 'capture_failed', message: 'Screen capture unavailable and Debug Chrome is not connected.' });
+      if (!cap?.ok && !hasCdp && questionHint) {
+        finish({ reason: 'capture_failed', message: 'Screen capture unavailable — run kili locally on Windows to inspect your screen.' });
         return;
       }
 
-      const memTurns = (memory.recentTurns || []).slice(-6).map((t) => `${t.role === 'user' ? 'User' : 'kili'}: ${String(t.text || '').slice(0, 110)}`);
+      const memTurns = (memory.recentTurns || []).slice(-6).map((t) => `${t.role === 'user' ? 'User' : 'kili'}: ${String(t.text || '').slice(0, 120)}`);
+      const recoveryNote = stuckEscalated
+        ? 'RECOVERY DIAGNOSIS: The previous action did not change the screen or errored. Diagnose WHY (wrong focus, popup blocking, scrolled off-screen, still loading, or better solved directly via write_file / draft_email / search_web / open_url) and choose a DIFFERENT strategy!'
+        : '';
+
       const userPrompt = [
-        `GOAL: ${goal}`,
-        `POLICY: ${policy}`,
-        memory.facts?.length ? `PREFERENCES: ${memory.facts.slice(-5).join('; ')}` : '',
-        memTurns.length ? `MEMORY:\n${memTurns.join('\n')}` : '',
+        `USER REQUEST: ${goal}`,
+        questionHint ? 'HINT: This looks like a screen question/analysis — prefer intent:"answer" with zero mouse actions.' : '',
+        `SAFETY POLICY: ${policy}`,
+        recoveryNote,
+        memory.facts?.length ? `SAVED PREFERENCES/FACTS: ${memory.facts.slice(-8).join('; ')}` : '',
+        memTurns.length ? `RECENT MEMORY:\n${memTurns.join('\n')}` : '',
         stepNotes.length ? `ALREADY TRIED:\n${stepNotes.map((n, i) => `${i + 1}. ${n}`).join('\n')}` : '',
         `ACTIVE WINDOW: "${preTitle || 'unknown'}"`,
         hasCdp ? `CHROME CDP (${preCdpUrl}):\n${JSON.stringify(cdpDom.elements.slice(0, 26))}` : 'CHROME CDP: not connected.',
@@ -551,7 +656,12 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         .join('\n\n');
 
       // LANES 2, 3, 4: TRUE SPECULATIVE PARALLEL INFERENCE!
-      const primaryModel = stuckEscalated ? 'deepseekv4.1-flash-1017-interactive' : hasCdp ? 'glm5.3-flash' : 'qwen38-27b';
+      const primaryModel = stuckEscalated
+        ? 'deepseekv4.1-flash-1017-interactive'
+        : hasCdp && !questionHint
+          ? 'glm5.3-flash'
+          : 'qwen38-27b';
+
       const eyesPromise = cap?.imageBase64
         ? runGemmaEyes(apiKey, cap.imageBase64, goal, streamAbort.signal).then((e) => {
             if (!aborted) sseWrite(res, 'eyes', { step, ...e });
@@ -571,7 +681,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         model: primaryModel,
         systemPrompt,
         userPrompt,
-        imageBase64: hasCdp ? null : cap?.imageBase64 || null,
+        imageBase64: hasCdp && !questionHint ? null : cap?.imageBase64 || null,
         parentSignal: streamAbort.signal,
       }).then((p) => {
         if (!aborted) sseWrite(res, 'plan', { step, model: p.model, ms: p.ms, ok: Boolean(p.parsed), thought: p.parsed?.thought || '', error: p.error });
@@ -581,9 +691,8 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       const [eyes, gate, plan] = await Promise.all([eyesPromise, gatePromise, planPromise]);
       if (aborted) break;
 
-      // Early honest stop if Clef gate sees login/payment popup or goal already done!
-      if (gate.ok && gate.state === 'popup_login' && policy !== 'act') {
-        finish({ reason: 'blocked', message: 'Login/payment popup detected — handing control to you.' });
+      if (gate.ok && gate.state === 'popup_login' && policy !== 'act' && !questionHint) {
+        finish({ reason: 'blocked', message: 'Login or payment prompt detected — handing control back to you.' });
         break;
       }
 
@@ -591,14 +700,13 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         try { appendTurn('assistant', `[Tandem Done] Clef verified ${gate.donePct}% complete.`); } catch { /* ignore */ }
         finish({
           reason: 'completed',
-          message: eyes.text || `Done — Clef verified ${gate.donePct}% complete.`,
+          message: eyes.text || `Done — verified ${gate.donePct}% complete.`,
           totalMs: Date.now() - stepT0,
         });
         break;
       }
 
       let chosenPlan = plan;
-      // Fast fallback to gemma4 if qwen/deepseek/glm failed or returned malformed JSON
       if (!chosenPlan.parsed && cap?.imageBase64 && chosenPlan.model !== 'gemma4') {
         chosenPlan = await callModelPlan({
           apiKey,
@@ -623,18 +731,47 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       if (aborted) break;
       const parsed = chosenPlan.parsed;
       if (!parsed) {
-        finish({ reason: 'plan_failed', message: eyes.text || chosenPlan.error || 'Could not produce a safe action plan.' });
+        // If user asked a question and model answered in plain text, surface it!
+        if (questionHint && chosenPlan.raw && chosenPlan.raw.trim().length > 8) {
+          const cleanAnswer = chosenPlan.raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 700);
+          sseWrite(res, 'answer', { text: cleanAnswer, model: chosenPlan.model, safetyState: gate.state || 'clear' });
+          finish({ reason: 'answered', message: cleanAnswer.slice(0, 140), totalMs: Date.now() - stepT0 });
+          break;
+        }
+        finish({ reason: 'plan_failed', message: eyes.text || chosenPlan.error || 'Could not produce a safe plan.' });
         break;
       }
 
-      if (parsed.done) {
+      // Emit mission checklist once on step 1 when planner decomposes a multi-step goal
+      if (step === 1 && Array.isArray(parsed.subgoals) && parsed.subgoals.length >= 2) {
+        missionSteps = parsed.subgoals.slice(0, 5).map((s) => String(s).trim()).filter(Boolean);
+        sseWrite(res, 'mission', { steps: missionSteps, activeIndex: 0 });
+      } else if (missionSteps.length > 0) {
+        sseWrite(res, 'mission', { steps: missionSteps, activeIndex: Math.min(step - 1, missionSteps.length - 1) });
+      }
+
+      // Direct Hyperintelligent Answer path (never moves mouse!)
+      const rawActions = Array.isArray(parsed.actions) ? parsed.actions.slice(0, 4) : [];
+      if (parsed.intent === 'answer' || (questionHint && rawActions.length === 0)) {
+        const answerText = String(parsed.answer || parsed.spoken || parsed.thought || eyes.text || 'Done.').trim();
+        sseWrite(res, 'answer', {
+          text: answerText,
+          model: chosenPlan.model,
+          safetyState: gate.ok ? gate.state : 'clear',
+        });
+        try { appendTurn('assistant', `[Answer] ${answerText.slice(0, 180)}`); } catch { /* ignore */ }
+        finish({ reason: 'answered', message: parsed.spoken || answerText.slice(0, 120), totalMs: Date.now() - stepT0 });
+        break;
+      }
+
+      if (parsed.done && rawActions.length === 0) {
+        if (missionSteps.length > 0) sseWrite(res, 'mission', { steps: missionSteps, activeIndex: missionSteps.length });
         try { appendTurn('assistant', `[Tandem Done] ${parsed.thought || 'Completed'}`); } catch { /* ignore */ }
         finish({ reason: 'completed', message: parsed.spoken || parsed.thought || 'Done.', totalMs: Date.now() - stepT0 });
         break;
       }
 
       // Sanitize, validate coordinates/URLs, deduplicate, and enforce policy
-      const rawActions = Array.isArray(parsed.actions) ? parsed.actions.slice(0, 4) : [];
       const safeActions = [];
       const droppedReasons = [];
 
@@ -648,7 +785,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         if (policy === 'ask' && isDangerousAction(act)) {
           finish({
             reason: 'needs_approval',
-            message: `Paused in Ask mode before risky action: ${describeAction(act)}`,
+            message: `Paused before risky action: ${describeAction(act)}`,
           });
           return;
         }
@@ -665,27 +802,26 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
           ? 'Switch out of the kili window first so I do not click my own controls.'
           : droppedReasons.includes('duplicate')
             ? 'Stopped to avoid repeating the same action.'
-            : parsed.thought || 'No safe action available for this screen.';
+            : parsed.answer || parsed.thought || 'No safe action needed.';
         finish({ reason: 'no_safe_action', message: why });
         break;
       }
 
-      // Push invisible-to-capture overlay cursor
+      // Push invisible-to-capture overlay cursor when GUI clicking
       const firstCoord = safeActions.find((a) => COORD_ACTIONS.has(a.action));
-      if (firstCoord || (parsed.cursor && Number.isFinite(Number(parsed.cursor.x)) && Number.isFinite(Number(parsed.cursor.y)))) {
-        const cx = firstCoord ? firstCoord.x : Math.max(10, Math.min(990, Number(parsed.cursor.x)));
-        const cy = firstCoord ? firstCoord.y : Math.max(10, Math.min(990, Number(parsed.cursor.y)));
+      if (firstCoord) {
         pushDesktopOverlay({
-          cursor: { x: cx, y: cy, label: String(parsed.cursor?.label || '').slice(0, 28) },
-          overlays: [{ type: 'ripple', x: cx, y: cy, color: '#157a41', label: String(parsed.cursor?.label || '').slice(0, 28) }],
+          cursor: { x: firstCoord.x, y: firstCoord.y, label: String(parsed.cursor?.label || '').slice(0, 28) },
+          overlays: [{ type: 'ripple', x: firstCoord.x, y: firstCoord.y, color: '#157a41', label: String(parsed.cursor?.label || '').slice(0, 28) }],
           statusText: String(parsed.spoken || parsed.thought || 'Tandem').slice(0, 60),
           active: true,
           ttlSeconds: 4,
         });
       }
 
-      if (policy === 'guide') {
-        finish({ reason: 'guided', message: parsed.spoken || parsed.thought || 'Highlighted target.' });
+      // In Guide mode, still allow safe non-input tools (answer/remember), block OS clicks
+      if (policy === 'guide' && safeActions.some((a) => !['remember'].includes(a.action))) {
+        finish({ reason: 'guided', message: parsed.spoken || parsed.thought || 'Highlighted target (Guide mode).' });
         break;
       }
 
@@ -693,30 +829,63 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       const execT0 = Date.now();
       const execResults = [];
       let openedSomething = false;
+      let needsScreenVerify = false;
+      let createdArtifact = false;
+
       for (const act of safeActions) {
         if (aborted) break;
         const sig = actionSig(act);
         executedSigs.add(sig);
         if (['click', 'double_click', 'right_click', 'type', 'hotkey'].includes(act.action)) {
           didExecuteInput = true;
+          needsScreenVerify = true;
         }
-        if (act.action === 'open_app' || act.action === 'open_url' || act.action === 'cdp_navigate') {
+        if (['open_app', 'open_url', 'cdp_navigate', 'search_web', 'draft_email', 'open_ide'].includes(act.action)) {
           openedSomething = true;
+          needsScreenVerify = true;
         }
-        const r = await execAction(act).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : 'exec error' }));
+        if (act.action === 'write_file' || act.action === 'remember') {
+          createdArtifact = true;
+        }
+        const { result: r, artifact } = await execAction(act).catch((e) => ({
+          result: { ok: false, error: e instanceof Error ? e.message : 'exec error' },
+          artifact: null,
+        }));
         const item = { action: sig, ok: Boolean(r?.ok), detail: String(r?.text || r?.summary || r?.url || r?.error || '').slice(0, 70) };
         execResults.push(item);
         sseWrite(res, 'exec', { step, ...item });
+        if (artifact) sseWrite(res, 'artifact', artifact);
         if (!r?.ok) break;
       }
       const execMs = Date.now() - execT0;
       if (aborted) break;
 
-      // Smart settle wait: launching an app/page takes longer than clicking a button
+      const hadErr = execResults.some((x) => !x.ok);
+
+      // Instant completion for pure create/draft/search/memory commands when all tools succeeded!
+      const isCreateBatch =
+        !hadErr &&
+        (createdArtifact || safeActions.every((a) => ['write_file', 'draft_email', 'search_web', 'remember', 'open_ide'].includes(a.action))) &&
+        (parsed.done || parsed.intent === 'create' || safeActions.length >= 1);
+
+      if (isCreateBatch && !needsScreenVerify) {
+        if (missionSteps.length > 0) sseWrite(res, 'mission', { steps: missionSteps, activeIndex: missionSteps.length });
+        try { appendTurn('assistant', `[Created] ${execResults.map((x) => x.action).join(', ')}`); } catch { /* ignore */ }
+        finish({ reason: 'completed', message: parsed.spoken || parsed.thought || 'Done.', totalMs: Date.now() - stepT0 });
+        break;
+      }
+
+      if (isCreateBatch && parsed.done) {
+        if (missionSteps.length > 0) sseWrite(res, 'mission', { steps: missionSteps, activeIndex: missionSteps.length });
+        try { appendTurn('assistant', `[Done] ${parsed.spoken || parsed.thought || 'Completed'}`); } catch { /* ignore */ }
+        finish({ reason: 'completed', message: parsed.spoken || parsed.thought || 'Done.', totalMs: Date.now() - stepT0 });
+        break;
+      }
+
+      // Smart settle wait + resolution-independent perceptual dHash verification
       await new Promise((r) => setTimeout(r, openedSomething ? 900 : 300));
       if (aborted) break;
 
-      // Resolution-independent post-action verification: dHash Hamming distance + title + CDP URL!
       const [postCap, postCdp] = await Promise.all([
         captureDesktop({ maxWidth: 640, quality: 50 }).catch(() => ({ ok: false })),
         hasCdp ? getCdpDomMap(1).catch(() => ({ ok: false, url: '' })) : Promise.resolve({ ok: false, url: '' }),
@@ -751,15 +920,21 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
           action: chosenPlan.model,
           detail: `${goal.slice(0, 48)} -> ${note} [${Date.now() - stepT0}ms]`,
           risk: 'safe',
-          ok: execResults.every((x) => x.ok),
+          ok: !hadErr,
           durationMs: Date.now() - stepT0,
         });
       } catch {
         // non-fatal
       }
 
-      // Speculative escalation: if screen didn't change or action errored, escalate ONCE to deepseek-interactive!
-      const hadErr = execResults.some((x) => !x.ok);
+      // Single-step done cleanly after successful open/search/draft when planner says done
+      if (parsed.done && !hadErr) {
+        if (missionSteps.length > 0) sseWrite(res, 'mission', { steps: missionSteps, activeIndex: missionSteps.length });
+        finish({ reason: 'completed', message: parsed.spoken || parsed.thought || 'Done.', totalMs: Date.now() - stepT0 });
+        break;
+      }
+
+      // Self-critique escalation to DeepSeek interactive on miss/stall
       if ((!screenChanged || hadErr) && !stuckEscalated) {
         stuckEscalated = true;
         sseWrite(res, 'escalate', {
@@ -770,7 +945,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       } else if ((!screenChanged || hadErr) && stuckEscalated) {
         finish({
           reason: 'stuck',
-          message: 'Screen did not respond after DeepSeek escalation — handing control back to you.',
+          message: 'Screen did not respond after self-critique recovery — handing control back to you.',
         });
         break;
       } else {
@@ -779,7 +954,8 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
     }
 
     if (!aborted && !res.writableEnded) {
-      finish({ reason: 'max_steps', message: `Finished ${maxSteps} Tandem steps.` });
+      if (missionSteps.length > 0) sseWrite(res, 'mission', { steps: missionSteps, activeIndex: missionSteps.length });
+      finish({ reason: 'max_steps', message: 'Finished task steps.' });
     }
   } finally {
     clearInterval(keepalive);

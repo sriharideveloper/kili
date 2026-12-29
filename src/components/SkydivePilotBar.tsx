@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getSessionApiKey } from '../services/sarvam';
+import { getSessionApiKey, transcribeWithSaaras } from '../services/sarvam';
 
 interface LaneState {
   sense?: { ms: number; cdp: boolean; controls: number; elements: number; windowTitle: string };
@@ -8,6 +8,18 @@ interface LaneState {
   plan?: { ms: number; model: string; ok: boolean; thought: string; fallback?: boolean };
   verify?: { execMs: number; totalStepMs: number; changed: boolean; dhashBits?: number };
   escalate?: { nextModel: string; reason: string };
+}
+
+interface ArtifactItem {
+  kind: 'file' | 'email' | 'search' | 'memory';
+  label: string;
+  url?: string;
+  detail?: string;
+}
+
+interface MissionState {
+  steps: string[];
+  activeIndex: number;
 }
 
 interface SkydivePilotBarProps {
@@ -31,20 +43,34 @@ function shortModelName(model?: string) {
   return model.slice(0, 14);
 }
 
+const QUICK_CHIPS = [
+  { label: 'Inspect screen', prompt: 'What is on my screen right now? Summarize briefly.' },
+  { label: 'Build GST sheet', prompt: 'Build a clean interactive HTML GST invoice calculator and open it.' },
+  { label: 'Draft follow-up', prompt: 'Draft a polite payment follow-up email in Gmail for an overdue invoice.' },
+];
+
 /**
- * kili · TANDEM — Fool-Proof Speculative Parallel SSE Pilot Bar:
- * Sense (dHash BitBlt + Win32 UIA + CDP DOM) -> simultaneous Gemma4 Eyes + Clef Gate +
- * Qwen38/GLM5.3 Planner -> validated Exec -> perceptual Verify -> DeepSeek escalation.
+ * kili · TANDEM v2 — One-Box Simplicity, Hyperintelligent Parallel Brain:
+ * Just type or speak. Automatically routes between instant screen Q&A, real file/email/research creation,
+ * and multi-step CDP + Win32 desktop automation. Power telemetry stays tucked inside `Details`.
  */
 export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
   const [cdpReady, setCdpReady] = useState(false);
   const [goal, setGoal] = useState('');
   const [running, setRunning] = useState(false);
-  const [status, setStatus] = useState('Tandem ready · 5 models');
-  const [stepLabel, setStepLabel] = useState('');
+  const [recording, setRecording] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
+  const [status, setStatus] = useState('Ask, draft, build, or automate anything');
+  const [answer, setAnswer] = useState<{ text: string; safetyState?: string } | null>(null);
+  const [mission, setMission] = useState<MissionState | null>(null);
+  const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [lanes, setLanes] = useState<LaneState>({});
   const [events, setEvents] = useState<string[]>([]);
+
   const abortRef = useRef<AbortController | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
   const spokeEyesRef = useRef(false);
   const lastEyesTextRef = useRef('');
 
@@ -67,14 +93,20 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
     void fetch('/api/jarvis/stop', { method: 'POST', credentials: 'include' }).catch(() => {});
   }, []);
 
+  const stopMicTracks = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    recorderRef.current = null;
+  }, []);
+
   useEffect(() => {
     void checkCdp();
     return () => {
       abortRef.current?.abort();
+      stopMicTracks();
     };
-  }, [checkCdp]);
+  }, [checkCdp, stopMicTracks]);
 
-  // Global Esc panic stop while Tandem is streaming
   useEffect(() => {
     if (!running) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -101,14 +133,14 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
         setStatus(data.error || 'Could not launch Chrome');
         return;
       }
-      setStatus(data.alreadyRunning ? 'Debug Chrome already connected' : 'Chrome launching on port 9222…');
+      setStatus(data.alreadyRunning ? 'Chrome already live' : 'Chrome ready on port 9222');
       window.setTimeout(() => void checkCdp(), 1600);
     } catch {
       setStatus('Network error launching Chrome');
     }
   };
 
-  const runTandem = async (overrideGoal?: string) => {
+  const runTandem = useCallback(async (overrideGoal?: string) => {
     const cleanGoal = (overrideGoal ?? goal).trim();
     if (!cleanGoal || running) return;
     if (overrideGoal) setGoal(overrideGoal);
@@ -120,13 +152,15 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
     lastEyesTextRef.current = '';
 
     setRunning(true);
+    setAnswer(null);
+    setMission(null);
+    setArtifacts([]);
     setLanes({});
     setEvents([]);
-    setStepLabel('S1');
-    setStatus('Streaming parallel lanes… (Esc to stop)');
+    setStatus('Looking at your screen…');
 
     const pushLog = (line: string) => {
-      setEvents((prev) => [...prev.slice(-11), line]);
+      setEvents((prev) => [...prev.slice(-14), line]);
     };
 
     try {
@@ -164,7 +198,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
           let evName = 'message';
           const dataLines: string[] = [];
           for (const line of rawFrame.split('\n')) {
-            if (line.startsWith(':')) continue; // SSE keepalive comment
+            if (line.startsWith(':')) continue;
             if (line.startsWith('event:')) evName = line.slice(6).trim();
             else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
           }
@@ -179,9 +213,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
 
           if (evName === 'step_start') {
             const s = Number(payload.step || 1);
-            const m = Number(payload.maxSteps || 5);
-            setStepLabel(`S${s}/${m}`);
-            setStatus(`Step ${s}/${m} · firing parallel lanes…`);
+            if (s > 1) setStatus(`Working on step ${s}…`);
           } else if (evName === 'sense') {
             const ms = Number(payload.ms || 0);
             const cdp = Boolean(payload.cdp);
@@ -197,6 +229,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             setLanes((prev) => ({ ...prev, eyes: { ms, text, ok } }));
             if (ok && text) {
               lastEyesTextRef.current = text;
+              setStatus(text);
               pushLog(`eyes gemma4 ${ms}ms · ${text}`);
               if (!spokeEyesRef.current) {
                 spokeEyesRef.current = true;
@@ -218,6 +251,23 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             const fallback = Boolean(payload.fallback);
             setLanes((prev) => ({ ...prev, plan: { ms, model, ok, thought, fallback } }));
             pushLog(`plan ${shortModelName(model)}${fallback ? ' (fb)' : ''} ${ms}ms · ${thought || (ok ? 'ok' : String(payload.error || 'parse miss'))}`);
+          } else if (evName === 'mission') {
+            const steps = Array.isArray(payload.steps) ? payload.steps.map(String) : [];
+            const activeIndex = Number(payload.activeIndex || 0);
+            if (steps.length) setMission({ steps, activeIndex });
+          } else if (evName === 'answer') {
+            const text = String(payload.text || '');
+            const safetyState = String(payload.safetyState || 'clear');
+            if (text) setAnswer({ text, safetyState });
+          } else if (evName === 'artifact') {
+            const item: ArtifactItem = {
+              kind: (payload.kind as ArtifactItem['kind']) || 'file',
+              label: String(payload.label || 'Output'),
+              url: payload.url ? String(payload.url) : undefined,
+              detail: payload.detail ? String(payload.detail) : undefined,
+            };
+            setArtifacts((prev) => [...prev.slice(-5), item]);
+            pushLog(`artifact ${item.kind} · ${item.label}`);
           } else if (evName === 'exec') {
             const action = String(payload.action || '');
             const ok = Boolean(payload.ok);
@@ -229,18 +279,18 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             const changed = Boolean(payload.changed);
             const dhashBits = typeof payload.dhashBits === 'number' ? payload.dhashBits : undefined;
             setLanes((prev) => ({ ...prev, verify: { execMs, totalStepMs, changed, dhashBits } }));
-            pushLog(`verify ${changed ? 'Δ changed' : 'no-Δ'}${dhashBits !== undefined ? ` (${dhashBits}b)` : ''} · exec ${execMs}ms · step ${totalStepMs}ms`);
+            pushLog(`verify ${changed ? 'Δ changed' : 'no-Δ'}${dhashBits !== undefined ? ` (${dhashBits}b)` : ''} · ${totalStepMs}ms`);
           } else if (evName === 'escalate') {
             const nextModel = String(payload.nextModel || 'deepseekv4.1-flash-1017-interactive');
             const reason = String(payload.reason || 'retry');
             setLanes((prev) => ({ ...prev, escalate: { nextModel, reason } }));
-            setStatus(`Escalating → ${shortModelName(nextModel)} (${reason})`);
+            setStatus('Rethinking a smarter route…');
             pushLog(`escalate → ${shortModelName(nextModel)} (${reason})`);
           } else if (evName === 'done') {
             sawDone = true;
             const msg = String(payload.message || 'Done.');
             const reason = String(payload.reason || 'completed');
-            setStatus(`${reason}: ${msg}`);
+            setStatus(msg);
             pushLog(`done (${reason}) · ${msg}`);
             if (msg && msg !== lastEyesTextRef.current) onSpeak(msg);
           }
@@ -248,15 +298,56 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
       }
 
       if (!sawDone && !ctrl.signal.aborted) {
-        setStatus('Stream ended unexpectedly — retry or check server log.');
+        setStatus('Connection interrupted — try again.');
       }
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
-        setStatus(err instanceof Error ? err.message : 'Stream error');
+        setStatus(err instanceof Error ? err.message : 'Connection error');
       }
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
       setRunning(false);
+    }
+  }, [goal, running, policy, onSpeak]);
+
+  const toggleVoice = async () => {
+    if (recording) {
+      recorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const rec = new MediaRecorder(stream);
+      recorderRef.current = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' });
+        stopMicTracks();
+        if (blob.size < 400) {
+          setStatus('Did not catch that — try again.');
+          return;
+        }
+        setStatus('Transcribing with Saaras…');
+        const sttRes = await transcribeWithSaaras(blob, 'en-IN');
+        const text = sttRes?.transcript?.trim() || '';
+        if (text) {
+          setGoal(text);
+          void runTandem(text);
+        } else {
+          setStatus('Could not transcribe — try typing or speaking clearly.');
+        }
+      };
+      rec.start();
+      setRecording(true);
+      setStatus('Listening… tap mic again to run');
+    } catch {
+      setStatus('Microphone unavailable — type your request instead.');
+      stopMicTracks();
     }
   };
 
@@ -272,105 +363,244 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
   });
 
   return (
-    <div className="rail-card" style={{ borderColor: '#157a41', background: '#f4f7f5' }}>
+    <div className="rail-card" style={{ borderColor: '#157a41', background: '#f6f9f7', gap: 8 }}>
+      {/* Clean minimal header */}
       <div className="rail-card-head">
-        <span className="section-label">KILI · TANDEM ({policy.toUpperCase()})</span>
-        <span className={`win-dot ${cdpReady ? 'is-on' : ''}`}>
-          {cdpReady ? 'CDP 9222 Live' : running ? stepLabel : 'UIA + Vision'}
-        </span>
+        <span className="section-label">KILI · TANDEM</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className={`win-dot ${running || cdpReady ? 'is-on' : ''}`}>
+            {running ? 'Thinking' : recording ? 'Listening' : cdpReady ? 'Chrome Live' : policy.toUpperCase()}
+          </span>
+          <button
+            type="button"
+            className="btn-ghost-xs"
+            style={{ fontSize: 10, padding: '2px 6px' }}
+            onClick={() => setShowDetails((v) => !v)}
+          >
+            {showDetails ? 'Hide' : 'Details'}
+          </button>
+        </div>
       </div>
 
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <button type="button" className="btn-ghost-xs" onClick={() => void launchChrome()}>
-          {cdpReady ? 'Chrome Live' : 'Launch Debug Chrome'}
-        </button>
-        <button type="button" className="btn-ghost-xs" onClick={() => void checkCdp()}>
-          Refresh
-        </button>
+      {/* ONE effortless command bar: type OR speak */}
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <input
+          className="field-input"
+          style={{ flex: 1, fontSize: 12.5, padding: '8px 10px', borderRadius: 10 }}
+          value={goal}
+          onChange={(e) => setGoal(e.target.value)}
+          placeholder="Tell kili anything…"
+          onKeyDown={(e) => { if (e.key === 'Enter') void runTandem(); }}
+        />
         <button
           type="button"
           className="btn-ghost-xs"
+          onClick={() => void toggleVoice()}
           disabled={running}
-          onClick={() => void runTandem('Describe what is open on screen and do not click anything.')}
+          title={recording ? 'Stop listening & run' : 'Speak in any Indian language'}
+          style={{
+            padding: '7px 9px',
+            borderRadius: 10,
+            borderColor: recording ? '#b42318' : undefined,
+            background: recording ? '#fef3f2' : '#fff',
+            color: recording ? '#b42318' : undefined,
+          }}
         >
-          Safe Test
+          {recording ? 'Stop' : 'Mic'}
         </button>
-        {lanes.sense && (
-          <span style={badgeStyle(true)}>Sense {lanes.sense.ms}ms</span>
-        )}
-      </div>
-
-      <div style={{ display: 'flex', gap: 6 }}>
-        <input
-          className="field-input"
-          style={{ flex: 1, fontSize: 12, padding: '6px 8px' }}
-          value={goal}
-          onChange={(e) => setGoal(e.target.value)}
-          placeholder="e.g. Open Gmail & click Compose…"
-          onKeyDown={(e) => { if (e.key === 'Enter') void runTandem(); }}
-        />
         {running ? (
           <button
             type="button"
             className="btn-primary-sm"
-            style={{ background: '#b42318', borderColor: '#b42318' }}
+            style={{ background: '#b42318', borderColor: '#b42318', padding: '7px 12px', borderRadius: 10 }}
             onClick={stopTandem}
           >
             Stop
           </button>
         ) : (
-          <button type="button" className="btn-primary-sm" disabled={!goal.trim()} onClick={() => void runTandem()}>
-            Stream
+          <button
+            type="button"
+            className="btn-primary-sm"
+            style={{ padding: '7px 12px', borderRadius: 10 }}
+            disabled={!goal.trim()}
+            onClick={() => void runTandem()}
+          >
+            Go
           </button>
         )}
       </div>
 
-      {/* Live Parallel Model Lane Badges */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-        <span style={badgeStyle(Boolean(lanes.eyes?.ok))}>
-          Eyes · gemma4{lanes.eyes ? ` ${lanes.eyes.ms}ms` : ''}
-        </span>
-        <span style={badgeStyle(Boolean(lanes.gate?.ok), lanes.gate?.state === 'popup_login' || lanes.gate?.state === 'error_dialog')}>
-          Gate · clef{lanes.gate ? ` ${lanes.gate.ms}ms · ${lanes.gate.donePct}%` : ''}
-        </span>
-        <span style={badgeStyle(Boolean(lanes.plan?.ok))}>
-          Plan · {shortModelName(lanes.plan?.model)}{lanes.plan ? ` ${lanes.plan.ms}ms` : ''}
-        </span>
-        {lanes.verify && (
-          <span style={badgeStyle(lanes.verify.changed, !lanes.verify.changed)}>
-            Verify · {lanes.verify.changed ? 'Δ ok' : 'no-Δ'}{lanes.verify.dhashBits !== undefined ? ` ${lanes.verify.dhashBits}b` : ''} {lanes.verify.totalStepMs}ms
-          </span>
-        )}
-        {lanes.escalate && (
-          <span style={badgeStyle(false, true)}>
-            Escalate · deepseek-int
-          </span>
-        )}
-      </div>
-
-      <div style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--i60)' }}>
+      {/* Clean one-line status */}
+      <div style={{ fontSize: 11.5, color: 'var(--i60)', lineHeight: 1.35 }}>
         {status}
       </div>
 
-      {events.length > 0 && (
+      {/* Subtle one-tap starter chips when idle */}
+      {!running && !answer && !mission && artifacts.length === 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+          {QUICK_CHIPS.map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              className="btn-ghost-xs"
+              style={{ fontSize: 10.5, borderRadius: 999, background: '#fff' }}
+              onClick={() => void runTandem(chip.prompt)}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Rich direct Answer Card for screen Q&A */}
+      {answer && (
         <div
           style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 2,
-            maxHeight: 118,
-            overflowY: 'auto',
-            fontFamily: 'var(--mono)',
-            fontSize: 10,
+            fontSize: 12,
+            lineHeight: 1.45,
+            color: 'var(--ink)',
             background: '#fff',
-            border: '1px solid #d7e2db',
-            borderRadius: 6,
-            padding: '6px 8px',
+            border: '1px solid #cfe0d6',
+            borderRadius: 10,
+            padding: '8px 10px',
+            whiteSpace: 'pre-wrap',
           }}
         >
-          {events.map((line, i) => (
-            <div key={i} style={{ color: 'var(--ink)' }}>{line}</div>
-          ))}
+          {answer.text}
+        </div>
+      )}
+
+      {/* Minimal live Mission Checklist for multi-step goals */}
+      {mission && mission.steps.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11.5 }}>
+          {mission.steps.map((s, idx) => {
+            const done = idx < mission.activeIndex;
+            const current = idx === mission.activeIndex && running;
+            return (
+              <div
+                key={idx}
+                style={{
+                  display: 'flex',
+                  gap: 6,
+                  alignItems: 'center',
+                  color: done ? '#157a41' : current ? 'var(--ink)' : 'var(--i60)',
+                  fontWeight: current ? 600 : 400,
+                }}
+              >
+                <span style={{ fontFamily: 'var(--mono)', fontSize: 10 }}>
+                  {done ? '✓' : current ? '●' : '○'}
+                </span>
+                <span>{s}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Clickable Artifacts created by Tandem (files, email drafts, searches, memories) */}
+      {artifacts.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+          {artifacts.map((art, i) =>
+            art.url ? (
+              <a
+                key={i}
+                href={art.url}
+                target="_blank"
+                rel="noreferrer"
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  padding: '4px 9px',
+                  borderRadius: 999,
+                  background: '#e7f4ec',
+                  color: '#0e582e',
+                  border: '1px solid #b7dcc5',
+                  textDecoration: 'none',
+                }}
+              >
+                {art.label} ↗
+              </a>
+            ) : (
+              <span
+                key={i}
+                style={{
+                  fontSize: 11,
+                  padding: '4px 9px',
+                  borderRadius: 999,
+                  background: '#fff',
+                  color: 'var(--ink)',
+                  border: '1px solid #d7e2db',
+                }}
+              >
+                {art.label}
+              </span>
+            ),
+          )}
+        </div>
+      )}
+
+      {/* Progressive Disclosure: Power telemetry & controls tucked cleanly inside Details */}
+      {showDetails && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid #dce6df' }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-ghost-xs" onClick={() => void launchChrome()}>
+              {cdpReady ? 'Chrome Live' : 'Launch Debug Chrome'}
+            </button>
+            <button type="button" className="btn-ghost-xs" onClick={() => void checkCdp()}>
+              Refresh CDP
+            </button>
+            <button
+              type="button"
+              className="btn-ghost-xs"
+              disabled={running}
+              onClick={() => void runTandem('Describe what is open on screen and do not click anything.')}
+            >
+              Safe Test
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {lanes.sense && <span style={badgeStyle(true)}>Sense {lanes.sense.ms}ms</span>}
+            <span style={badgeStyle(Boolean(lanes.eyes?.ok))}>
+              Eyes · gemma4{lanes.eyes ? ` ${lanes.eyes.ms}ms` : ''}
+            </span>
+            <span style={badgeStyle(Boolean(lanes.gate?.ok), lanes.gate?.state === 'popup_login' || lanes.gate?.state === 'error_dialog')}>
+              Gate · clef{lanes.gate ? ` ${lanes.gate.ms}ms · ${lanes.gate.donePct}%` : ''}
+            </span>
+            <span style={badgeStyle(Boolean(lanes.plan?.ok))}>
+              Plan · {shortModelName(lanes.plan?.model)}{lanes.plan ? ` ${lanes.plan.ms}ms` : ''}
+            </span>
+            {lanes.verify && (
+              <span style={badgeStyle(lanes.verify.changed, !lanes.verify.changed)}>
+                Verify · {lanes.verify.changed ? 'Δ ok' : 'no-Δ'}{lanes.verify.dhashBits !== undefined ? ` ${lanes.verify.dhashBits}b` : ''} {lanes.verify.totalStepMs}ms
+              </span>
+            )}
+            {lanes.escalate && (
+              <span style={badgeStyle(false, true)}>Escalate · deepseek-int</span>
+            )}
+          </div>
+
+          {events.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                maxHeight: 118,
+                overflowY: 'auto',
+                fontFamily: 'var(--mono)',
+                fontSize: 10,
+                background: '#fff',
+                border: '1px solid #d7e2db',
+                borderRadius: 6,
+                padding: '6px 8px',
+              }}
+            >
+              {events.map((line, i) => (
+                <div key={i} style={{ color: 'var(--ink)' }}>{line}</div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
