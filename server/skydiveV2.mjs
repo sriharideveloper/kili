@@ -12,6 +12,7 @@
 import { executeOpenApp, executeOpenUrl } from './agentActions.mjs';
 import { getCdpDomMap, probeCdp, runCdpAction } from './cdpDriver.mjs';
 import { captureDesktop, getUiTree, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
+import { appendTurn, getMemoryContext } from './memoryStore.mjs';
 import { recordAudit } from './safetyNet.mjs';
 
 const SARVAM_BASE = 'https://api.sarvam.ai';
@@ -95,9 +96,28 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const goal = String(body.goal || '').trim().slice(0, 600);
   if (!goal) return { status: 400, payload: { error: 'Missing goal' } };
 
+  // Ignore bare voice filler ("Okay.", "Um", "Hmm") so accidental mic triggers never run random actions!
+  const normGoal = goal.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+  if (/^(ok|okay|yeah|yep|yup|no|nope|um|uh|hmm|hm|wait|stop|cool|nice|alright|sure|thanks|thank you)$/.test(normGoal)) {
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        thought: 'Heard filler phrase — waiting for a clear command.',
+        spoken: '',
+        done: true,
+        actions: [],
+        execResults: [],
+        telemetry: { perceptionMs: 0, planMs: 0, execMs: 0, totalMs: Date.now() - started, mode: 'idle', model: 'filter', batchSize: 0 },
+      },
+    };
+  }
+
   const policy = ['guide', 'ask', 'act'].includes(body.policy) ? body.policy : 'act';
-  const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+  const history = Array.isArray(body.history) ? body.history.slice(-8) : [];
   const dryRun = Boolean(body.dryRun) || policy === 'guide';
+  const memory = getMemoryContext();
+  if (history.length === 0) appendTurn('user', `[Skydive] ${goal}`);
 
   // 1) Parallel ultra-fast perception: CDP DOM (~20ms) + Win32 UI tree (~15ms) + BitBlt capture (~45ms)
   const tPer = Date.now();
@@ -133,9 +153,12 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     '}',
   ].join('\n');
 
+  const memTurns = (memory.recentTurns || []).slice(-8).map((t) => `${t.role === 'user' ? 'User' : 'kili'}: ${String(t.text || '').slice(0, 140)}`);
   const userPrompt = [
     `GOAL: ${goal}`,
-    history.length ? `RECENT STEPS:\n${history.map((h, i) => `${i + 1}. ${h}`).join('\n')}` : '',
+    memory.facts?.length ? `SAVED PREFERENCES:\n${memory.facts.slice(-6).join('; ')}` : '',
+    memTurns.length ? `RECENT CONVERSATION MEMORY (do NOT forget earlier context!):\n${memTurns.join('\n')}` : '',
+    history.length ? `THIS RUN'S PREVIOUS STEPS (do NOT repeat an identical action that already ran!):\n${history.map((h, i) => `${i + 1}. ${h}`).join('\n')}` : '',
     `ACTIVE WINDOW: "${uiTree.title || cap?.windowTitle || 'unknown'}"`,
     cdpDom.ok
       ? `CHROME CDP PAGE: "${cdpDom.title}" (${cdpDom.url})\nELEMENTS:\n${JSON.stringify(cdpDom.elements.slice(0, 26))}`
@@ -173,13 +196,19 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   }
 
   const actions = Array.isArray(parsed.actions) ? parsed.actions.slice(0, 5) : [];
-  // Hard anti-gibberish safety check: refuse ungrounded pixel clicks when neither CDP nor Win32 controls match!
+  // Hard anti-gibberish + anti-loop safety check:
+  // Refuse ungrounded pixel clicks AND refuse repeating the exact same action signature already executed in this run!
+  const histText = history.join(' ').toLowerCase();
   const safeActions = actions.filter((act) => {
     const a = String(act?.action || '').toLowerCase();
     if (a === 'click' || a === 'double_click' || a === 'right_click') {
       const hasX = Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y));
       if (!hasX) return false;
       if (!attachVision && (!uiTree.ok || uiTree.controls.length === 0)) return false;
+      if (histText.includes(`${a}(${Math.round(Number(act.x))},${Math.round(Number(act.y))})`)) return false;
+    }
+    if ((a === 'open_url' && act.url && histText.includes(String(act.url).toLowerCase())) || (a === 'open_app' && act.app && histText.includes(`open_app:${String(act.app).toLowerCase()}`))) {
+      return false;
     }
     return true;
   });
@@ -203,17 +232,29 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   if (!dryRun && !needsApproval && !parsed.done && safeActions.length > 0) {
     for (const act of safeActions) {
       const r = await executeSingleAction(act).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : 'exec error' }));
-      execResults.push({ action: act.action, ok: Boolean(r?.ok), detail: r?.text || r?.summary || r?.url || r?.error || '' });
+      const sig = act.action === 'click' || act.action === 'double_click' || act.action === 'right_click'
+        ? `${act.action}(${Math.round(Number(act.x))},${Math.round(Number(act.y))})`
+        : act.action === 'open_app'
+          ? `open_app:${act.app}`
+          : act.action === 'open_url'
+            ? `open_url:${act.url}`
+            : act.action;
+      execResults.push({ action: sig, ok: Boolean(r?.ok), detail: r?.text || r?.summary || r?.url || r?.error || '' });
       if (!r?.ok) break; // stop batch cleanly on first failure so next step re-plans!
     }
   }
   const execMs = Date.now() - tExec;
   const totalMs = Date.now() - started;
 
+  const execSummary = execResults.map((x) => `${x.action}${x.detail ? `(${String(x.detail).slice(0, 40)})` : ''}=${x.ok ? 'ok' : 'err'}`).join(', ') || 'none';
+  if (parsed.thought || execResults.length > 0) {
+    appendTurn('assistant', `[Skydive] ${String(parsed.thought || '').slice(0, 140)} [${execSummary}]`);
+  }
+
   recordAudit({
     tool: 'skydive_v2',
     action: hasRichSemantic ? 'hybrid_semantic' : 'hybrid_vision',
-    detail: `${goal.slice(0, 60)} -> ${actions.length} step(s) [${totalMs}ms]`,
+    detail: `${goal.slice(0, 55)} -> ${execSummary} [${totalMs}ms]`,
     risk: hasDanger ? 'confirm_needed' : 'safe',
     ok: execResults.every((x) => x.ok),
     durationMs: totalMs,
