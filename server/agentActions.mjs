@@ -173,6 +173,11 @@ const APP_MAP = {
 export async function executeOpenUrl(url, browser = 'default') {
   let resolvedUrl = String(url || '').trim();
 
+  // Safely map blank/newtab requests to a clean browser page instead of blocking them
+  if (/^(about:blank|chrome:\/\/newtab|edge:\/\/newtab|brave:\/\/newtab)$/i.test(resolvedUrl)) {
+    resolvedUrl = 'https://www.google.com';
+  }
+
   // Safely map local agent_workspace file paths or file:// URLs straight to our HTTP preview server!
   if (/^file:\/\//i.test(resolvedUrl) || /^[a-zA-Z]:[\\/]/.test(resolvedUrl) || /^\/workspace\//i.test(resolvedUrl)) {
     const cleanedPath = decodeURIComponent(
@@ -235,11 +240,40 @@ export async function executeOpenInIde({ filename = '', ide = 'vscode' } = {}) {
   };
 }
 
+const APP_ALIASES = {
+  'ms-paint': 'mspaint',
+  'ms paint': 'mspaint',
+  'microsoft paint': 'mspaint',
+  'microsoft-paint': 'mspaint',
+  'vs code': 'vscode',
+  'vs-code': 'vscode',
+  'visual studio code': 'vscode',
+  code: 'vscode',
+  'google chrome': 'chrome',
+  'microsoft edge': 'edge',
+  'brave browser': 'brave',
+  'file explorer': 'explorer',
+  files: 'explorer',
+  calc: 'calculator',
+  'windows terminal': 'terminal',
+  cmd: 'terminal',
+  powershell: 'terminal',
+  wt: 'terminal',
+  'google mail': 'gmail',
+  'google docs': 'docs',
+  'google sheets': 'sheets',
+  'google slides': 'slides',
+  'google drive': 'drive',
+  'google calendar': 'calendar',
+  'whatsapp web': 'whatsapp',
+};
+
 export async function executeOpenApp(appKey, browser = 'default') {
-  const key = String(appKey || '').toLowerCase().trim();
-  const entry = APP_MAP[key];
+  const rawKey = String(appKey || '').toLowerCase().trim().replace(/\s+/g, ' ');
+  const key = APP_ALIASES[rawKey] || APP_ALIASES[rawKey.replace(/[-_]+/g, ' ')] || rawKey.replace(/[-_\s]+/g, '');
+  const entry = APP_MAP[rawKey] || APP_MAP[key];
   if (!entry) {
-    return { ok: false, summary: `Unknown app "${key}". Installed browsers: ${detectInstalledTools().browsers.join(', ')}` };
+    return { ok: false, summary: `Unknown app "${rawKey}". Installed browsers: ${detectInstalledTools().browsers.join(', ')}` };
   }
   if (entry.kind === 'url') {
     const out = await openExternal(entry.target, browser);

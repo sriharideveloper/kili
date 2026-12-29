@@ -9,13 +9,14 @@
  * Single-call Batched Macro Planner (glm5.3-flash, ~380ms TTFB) emits 1-5 actions per turn
  * and verifies window/URL changes immediately after execution.
  */
-import { executeOpenApp, executeOpenUrl } from './agentActions.mjs';
+import { executeDrawInPaint, executeOpenApp, executeOpenUrl, executeSearchWeb } from './agentActions.mjs';
 import { getCdpDomMap, probeCdp, runCdpAction } from './cdpDriver.mjs';
 import { captureDesktop, getUiTree, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext } from './memoryStore.mjs';
 import { recordAudit } from './safetyNet.mjs';
 
 const SARVAM_BASE = 'https://api.sarvam.ai';
+const _recentHybridGoals = new Map();
 
 function parseJson(raw) {
   if (!raw || typeof raw !== 'string') return null;
@@ -96,6 +97,16 @@ async function executeSingleAction(act) {
   if (type === 'open_url') {
     return executeOpenUrl(String(act.url || ''), act.browser || 'chrome');
   }
+  if (type === 'search_web') {
+    return executeSearchWeb(String(act.query || act.text || ''), act.browser || 'chrome');
+  }
+  if (type === 'draw_in_paint') {
+    return executeDrawInPaint({
+      filename: String(act.filename || 'kili_art.png'),
+      pythonScript: String(act.pythonScript || act.script || ''),
+      strokes: Array.isArray(act.strokes) ? act.strokes : null,
+    });
+  }
   if (type === 'click' || type === 'double_click' || type === 'right_click' || type === 'move' || type === 'type' || type === 'hotkey' || type === 'scroll' || type === 'wait') {
     return runDesktopAction({ ...act, action: type });
   }
@@ -107,14 +118,20 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const goal = String(body.goal || '').trim().slice(0, 600);
   if (!goal) return { status: 400, payload: { error: 'Missing goal' } };
 
-  // Ignore bare voice filler ("Okay.", "Um", "Hmm") so accidental mic triggers never run random actions!
-  const normGoal = goal.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-  if (/^(ok|okay|yeah|yep|yup|no|nope|um|uh|hmm|hm|wait|stop|cool|nice|alright|sure|thanks|thank you)$/.test(normGoal)) {
+  // Ignore bare voice filler across English, Malayalam, Hindi & Manglish + dedup rapid spam
+  const normGoal = goal.toLowerCase().replace(/[.,!?;:"'`~।]/g, '').replace(/\s+/g, ' ').trim();
+  const isFiller = /^(ok|okay|yeah|yep|yup|no|nope|um|uh|hmm|hm|wait|stop|cool|nice|alright|sure|thanks|thank you|hello|hi|hey|i can|kutta|uppa|appuppa|apu pa|appa|amma|illa|illaa)$/.test(normGoal)
+    || /^(അമ്മ|ഇല്ല|ഉപ്പ|അപ്പൂപ്പ|അപ്പൂപ്പാ|കുട്ടാ|ആ|ഹ|ഹലോ|അതെ|നന്ദി|ओके|हाँ|नहीं|अरे|अच्छा|ठीक|हैलो|अम्मा)$/.test(normGoal);
+  const nowTs = Date.now();
+  const prevTs = _recentHybridGoals.get(normGoal);
+  const isDup = Boolean(prevTs && nowTs - prevTs < 4000);
+  if (!isFiller && normGoal) _recentHybridGoals.set(normGoal, nowTs);
+  if (isFiller || isDup) {
     return {
       status: 200,
       payload: {
         ok: true,
-        thought: 'Heard filler phrase — waiting for a clear command.',
+        thought: isDup ? 'Ignored duplicate voice trigger.' : 'Heard ambient filler — waiting for a clear command.',
         spoken: '',
         done: true,
         actions: [],
@@ -149,19 +166,20 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     'You are kili Skydive v2 — a calm, surgical, high-precision computer-use agent.',
     'STRICT PRIORITY ORDER:',
     '1. If Chrome CDP DOM elements are listed, use EXACT cdp_click / cdp_type / cdp_navigate with those selectors/labels.',
-    '2. For launching websites or apps ("open gmail", "open vs code", "open paint"), ALWAYS use open_url or open_app — NEVER click taskbar pixels!',
-    '3. For native Windows controls listed in WIN32 CONTROLS, use click(x,y) matching the exact listed control coordinate.',
-    '4. NEVER invent random click coordinates or click on blank/unlabelled areas! If you are unsure or the target is not visible, return done:true, actions:[], and explain clearly in thought/spoken what is needed (e.g. "Click Launch Debug Chrome so I can control Gmail directly").',
-    'NEVER target kili itself (localhost:4173).',
+    '2. For launching websites/searches/apps ("open gmail", "open paint", "hackathons in Kochi"), ALWAYS use open_url, search_web, or open_app (use mspaint, chrome, vscode, notepad) — NEVER click taskbar pixels!',
+    '3. For drawing requests ("draw Ronaldo in MS Paint"), ALWAYS use draw_in_paint with a complete Pillow pythonScript saving to OUT_PATH — never click random canvas points!',
+    '4. For jokes, recipes, banter, or questions in ANY language (Malayalam, Hindi, Tamil, English), ANSWER DIRECTLY, warmly, and naturally in the SAME LANGUAGE inside "spoken" and set done:true, actions:[]. NEVER say "conversational statement requiring no computer action"!',
+    '5. Once open_url or search_web satisfies the user request, set done:true immediately — do NOT follow up with random clicks!',
+    '6. NEVER invent random click coordinates or click on blank/unlabelled areas! NEVER target kili itself (localhost:4173).',
     'Return ONLY raw JSON:',
     '{',
     '  "thought": "1 short crisp factual sentence",',
-    '  "spoken": "Short 5-12 word natural voice update",',
+    '  "spoken": "Direct natural voice reply in the SAME language the user spoke",',
     '  "done": false,',
     '  "risk": "safe | confirm",',
     '  "cursor": null,',
     '  "actions": [',
-    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|wait", "selector":"", "label":"", "text":"", "url":"", "app":"", "browser":"chrome", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
+    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|search_web|draw_in_paint|wait", "selector":"", "label":"", "text":"", "query":"", "url":"", "app":"", "filename":"", "pythonScript":"", "browser":"chrome", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
     '  ]',
     '}',
   ].join('\n');
@@ -248,8 +266,15 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const execResults = [];
   const tExec = Date.now();
   if (!dryRun && !needsApproval && !parsed.done && safeActions.length > 0) {
+    let justOpened = false;
     for (const act of safeActions) {
+      if (act.action === 'type' && justOpened) {
+        await new Promise((r) => setTimeout(r, 1100));
+      }
       const r = await executeSingleAction(act).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : 'exec error' }));
+      if (act.action === 'open_app' || act.action === 'open_url' || act.action === 'search_web') {
+        justOpened = true;
+      }
       const sig = act.action === 'click' || act.action === 'double_click' || act.action === 'right_click'
         ? `${act.action}(${Math.round(Number(act.x))},${Math.round(Number(act.y))})`
         : act.action === 'open_app'
@@ -263,6 +288,12 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   }
   const execMs = Date.now() - tExec;
   const totalMs = Date.now() - started;
+
+  // Auto-complete right after a clean search_web / draw_in_paint so we never waste extra steps randomly clicking!
+  const autoDone =
+    execResults.length > 0 &&
+    execResults.every((x) => x.ok) &&
+    safeActions.some((a) => a.action === 'search_web' || a.action === 'draw_in_paint');
 
   const execSummary = execResults.map((x) => `${x.action}${x.detail ? `(${String(x.detail).slice(0, 40)})` : ''}=${x.ok ? 'ok' : 'err'}`).join(', ') || 'none';
   if (parsed.thought || execResults.length > 0) {
@@ -284,7 +315,7 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
       ok: true,
       thought: String(parsed.thought || ''),
       spoken: String(parsed.spoken || parsed.thought || ''),
-      done: Boolean(parsed.done),
+      done: Boolean(parsed.done || autoDone),
       needsApproval,
       cursor: parsed.cursor || null,
       actions: safeActions,

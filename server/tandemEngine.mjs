@@ -16,6 +16,7 @@
 import crypto from 'node:crypto';
 import {
   executeDraftEmail,
+  executeDrawInPaint,
   executeOpenApp,
   executeOpenInIde,
   executeOpenUrl,
@@ -51,10 +52,35 @@ const ALLOWED_ACTIONS = new Set([
   'search_web',
   'draft_email',
   'write_file',
+  'draw_in_paint',
   'remember',
   'wait',
 ]);
 const COORD_ACTIONS = new Set(['click', 'double_click', 'right_click', 'move']);
+const _recentGoals = new Map();
+
+function isAmbientNoiseOrDup(goal) {
+  const clean = String(goal || '').trim();
+  const low = clean.toLowerCase().replace(/[.,!?;:"'`~।]/g, '').replace(/\s+/g, ' ').trim();
+  if (!low) return 'empty_goal';
+  // English, Malayalam, Hindi, and Manglish ambient 1-word filler / background talk
+  if (/^(ok|okay|yeah|yep|yup|no|nope|um|uh|hmm|hm|wait|stop|cool|nice|alright|sure|thanks|thank you|hello|hi|hey|i can|kutta|uppa|appuppa|apu pa|appa|amma|illa|illaa|aah|ha|hmm)$/.test(low)) {
+    return 'filler';
+  }
+  if (/^(അമ്മ|ഇല്ല|ഉപ്പ|അപ്പൂപ്പ|അപ്പൂപ്പാ|കുട്ടാ|ആ|ഹ|ഹലോ|അതെ|നന്ദി|ओके|हाँ|नहीं|अरे|अच्छा|ठीक|हैलो|अम्मा)$/.test(low)) {
+    return 'filler';
+  }
+  const now = Date.now();
+  const prev = _recentGoals.get(low);
+  if (prev && now - prev < 4000) return 'duplicate_utterance';
+  _recentGoals.set(low, now);
+  if (_recentGoals.size > 40) {
+    for (const [k, ts] of _recentGoals) {
+      if (now - ts > 15000) _recentGoals.delete(k);
+    }
+  }
+  return '';
+}
 
 function sseWrite(res, event, data) {
   if (res.writableEnded || res.destroyed) return;
@@ -110,6 +136,9 @@ function parseJson(raw) {
 function normalizeSafeUrl(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return null;
+  if (/^(about:blank|chrome:\/\/newtab|edge:\/\/newtab|brave:\/\/newtab)$/i.test(trimmed)) {
+    return 'https://www.google.com';
+  }
   if (/^(javascript|file|data|vbscript):/i.test(trimmed)) return null;
   const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
@@ -128,9 +157,10 @@ function isKiliWindow(title) {
 
 function isPureQuestionGoal(goal) {
   const g = goal.trim().toLowerCase();
-  if (/\b(click|open|launch|type|press|draft|write|build|create|make|save|search|google|remember|switch|scroll|go to|navigate)\b/.test(g)) {
+  if (/\b(click|open|launch|type|press|draft|write|build|create|make|save|search|google|remember|switch|scroll|go to|navigate|draw|paint|show me)\b/.test(g) && !/\bhow to make\b/.test(g)) {
     return false;
   }
+  if (/\b(joke|recipe|story|how to make|meaning|translate|പറ|തമാശ|ജോക്ക്)\b/i.test(g)) return true;
   return /^(what|whats|what's|who|where|when|why|how|explain|describe|inspect|read|check|review|summarize|audit|analyze|analyse|is this|is it|tell me)\b/.test(g) || g.endsWith('?');
 }
 
@@ -157,6 +187,7 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
   if (action === 'press_hotkey') action = 'hotkey';
   if (action === 'launch_app') action = 'open_app';
   if (action === 'write_code' || action === 'create_file' || action === 'save_file') action = 'write_file';
+  if (action === 'draw' || action === 'paint' || action === 'draw_paint') action = 'draw_in_paint';
   if (action === 'compose_email' || action === 'email') action = 'draft_email';
   if (action === 'google' || action === 'search') action = 'search_web';
   if (!ALLOWED_ACTIONS.has(action)) return { ok: false, reason: `unsupported:${action}` };
@@ -234,6 +265,14 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
     const fact = String(raw.fact || raw.text || '').trim().slice(0, 220);
     if (!fact) return { ok: false, reason: 'missing_fact' };
     return { ok: true, action: { action, fact } };
+  }
+
+  if (action === 'draw_in_paint') {
+    const filename = String(raw.filename || 'kili_art.png').trim().slice(0, 64) || 'kili_art.png';
+    const pythonScript = String(raw.pythonScript || raw.script || '').slice(0, 24000);
+    const strokes = Array.isArray(raw.strokes) ? raw.strokes.slice(0, 200) : null;
+    if (!pythonScript && (!strokes || !strokes.length)) return { ok: false, reason: 'missing_artwork' };
+    return { ok: true, action: { action, filename, pythonScript, strokes } };
   }
 
   if (action === 'cdp_click') {
@@ -479,6 +518,13 @@ async function execAction(act) {
     const r = rememberFact(act.fact);
     return { result: { ok: Boolean(r?.ok), summary: `Remembered: ${act.fact}` }, artifact: { kind: 'memory', label: `Saved: ${act.fact.slice(0, 38)}` } };
   }
+  if (t === 'draw_in_paint') {
+    const r = await executeDrawInPaint({ filename: act.filename, pythonScript: act.pythonScript, strokes: act.strokes });
+    return {
+      result: r,
+      artifact: r.ok && r.filename ? { kind: 'file', label: `Paint: ${r.filename}`, url: r.previewUrl } : null,
+    };
+  }
   if (['click', 'double_click', 'right_click', 'move', 'type', 'hotkey', 'scroll', 'wait'].includes(t)) {
     return { result: await runDesktopAction({ ...act, action: t }), artifact: null };
   }
@@ -557,14 +603,9 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
     const policy = ['guide', 'ask', 'act'].includes(body.policy) ? body.policy : 'act';
     const maxSteps = Math.max(1, Math.min(8, Number(body.maxSteps) || 5));
 
-    if (!goal) {
-      finish({ reason: 'empty_goal', message: 'Tell me anything to ask, draft, build, or automate.' });
-      return;
-    }
-
-    const norm = goal.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-    if (/^(ok|okay|yeah|yep|yup|no|nope|um|uh|hmm|hm|wait|stop|cool|nice|alright|sure|thanks|thank you)$/.test(norm)) {
-      finish({ reason: 'filler', message: 'Listening — tell me what you need.' });
+    const skipReason = isAmbientNoiseOrDup(goal);
+    if (skipReason) {
+      finish({ reason: skipReason, message: skipReason === 'empty_goal' ? 'Tell me anything to ask, draft, build, or automate.' : 'Listening — tell me what you need.' });
       return;
     }
 
@@ -587,19 +628,20 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       'Be smart: ALWAYS pick the FASTEST, CLEANEST, MOST RELIABLE tool instead of fragile mouse clicks!',
       'POWER TOOLS (preferred over clicking!):',
       '- write_file: Build polished, self-contained HTML reports/calculators/dashboards/tables, CSV sheets, Markdown notes, or Python code straight into workspace and open live. ALWAYS use this for "build/make/create/compare/report/calculator/sheet".',
+      '- draw_in_paint: Render crisp Pillow Python artwork (set pythonScript saving to OUT_PATH) into a PNG and open it directly in MS Paint! ALWAYS use this when asked to "draw X in Paint".',
       '- draft_email: Pre-fill a complete Gmail compose draft (to, subject, body). Never auto-send.',
-      '- search_web: Open a live Google search query in Chrome.',
+      '- search_web: Open a live Google search query in Chrome (and set done:true when the user just asked to show/find/search!).',
       '- remember: Save any lasting user preference/business detail ("always use Chrome", "my shop name is...").',
-      '- open_app / open_url / open_ide: Launch apps, URLs, or VS Code directly (NEVER click taskbar icons!).',
+      '- open_app / open_url / open_ide: Launch apps (use mspaint, chrome, vscode, notepad, calculator), URLs, or VS Code directly (NEVER click taskbar icons!).',
       '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are listed.',
       '- click / double_click / right_click / type / hotkey / scroll: Only when needed on visible GUI targets (exact normalized coords 2..998; omit x/y if unsure, never guess center).',
       'MODE:',
-      '- Set "intent":"answer" when the user is just asking a question, checking an error/invoice/email, or describing the screen — put a thorough, crystal-clear answer in "answer" and leave "actions":[]!',
-      '- Set "intent":"create" when creating a file, drafting an email, saving memory, or searching.',
+      '- Set "intent":"answer" for ANY question, joke, recipe, banter, explanation, invoice/email check, or screen description — give a warm, witty, genuinely helpful answer in the EXACT SAME LANGUAGE the user spoke (Malayalam -> Malayalam, Hindi -> Hindi, English -> English!) inside "answer" and leave "actions":[]! NEVER say "no computer action needed" without actually answering!',
+      '- Set "intent":"create" when creating a file, drawing in Paint, drafting an email, saving memory, or searching.',
       '- Set "intent":"automate" when controlling apps/browser.',
-      'RULES: NEVER target kili itself (localhost:4173 / 127.0.0.1:4173). NEVER repeat ALREADY TRIED actions. On step 1 of multi-step goals, return 2-4 crisp strings in "subgoals".',
+      'RULES: NEVER target kili itself (localhost:4173 / 127.0.0.1:4173). NEVER repeat ALREADY TRIED actions. After search_web or open_url satisfies the request, set done:true immediately (do NOT keep clicking random pixels!). On step 1 of multi-step goals, return 2-4 crisp strings in "subgoals".',
       'Return ONLY raw JSON:',
-      '{"intent":"answer|create|automate","thought":"brief factual line","spoken":"6-12 word natural spoken update","answer":"rich helpful answer when intent=answer (else empty)","subgoals":[],"done":false,"risk":"safe|confirm","cursor":{"label":""},"actions":[{"action":"write_file|draft_email|search_web|remember|open_app|open_url|open_ide|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|wait","filename":"","content":"","to":"","subject":"","body":"","query":"","fact":"","selector":"","label":"","text":"","url":"","app":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
+      '{"intent":"answer|create|automate","thought":"brief factual line","spoken":"6-12 word natural spoken update in user language","answer":"rich helpful reply in user language when intent=answer","subgoals":[],"done":false,"risk":"safe|confirm","cursor":{"label":""},"actions":[{"action":"write_file|draw_in_paint|draft_email|search_web|remember|open_app|open_url|open_ide|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|wait","filename":"","content":"","pythonScript":"","to":"","subject":"","body":"","query":"","fact":"","selector":"","label":"","text":"","url":"","app":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
     ].join('\n');
 
     for (let step = 1; step <= maxSteps && !aborted; step++) {
@@ -837,6 +879,11 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         const sig = actionSig(act);
         executedSigs.add(sig);
         if (['click', 'double_click', 'right_click', 'type', 'hotkey'].includes(act.action)) {
+          // Wait for newly launched window to claim foreground focus before typing!
+          if (act.action === 'type' && openedSomething) {
+            await new Promise((r) => setTimeout(r, 1100));
+            if (aborted) break;
+          }
           didExecuteInput = true;
           needsScreenVerify = true;
         }
@@ -844,7 +891,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
           openedSomething = true;
           needsScreenVerify = true;
         }
-        if (act.action === 'write_file' || act.action === 'remember') {
+        if (act.action === 'write_file' || act.action === 'remember' || act.action === 'draw_in_paint') {
           createdArtifact = true;
         }
         const { result: r, artifact } = await execAction(act).catch((e) => ({
