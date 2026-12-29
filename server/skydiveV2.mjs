@@ -128,9 +128,11 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   ]);
   const perceptionMs = Date.now() - tPer;
 
-  // Prefer semantic fast-path (glm5.3-flash) when CDP DOM or rich Win32 controls exist; attach screenshot only if sparse!
-  const hasRichSemantic = (cdpDom.ok && cdpDom.elements.length >= 4) || (uiTree.ok && uiTree.controls.length >= 4);
-  const attachVision = !hasRichSemantic && Boolean(cap?.ok && cap?.imageBase64);
+  // Skip screenshot ONLY when real Chrome CDP DOM elements are live (100% exact web selectors).
+  // For normal Chrome, Paint, VS Code, or desktop apps, ALWAYS attach the live BitBlt screenshot so it can actually SEE!
+  const hasRichCdp = Boolean(cdpDom.ok && cdpDom.elements.length >= 4);
+  const hasRichSemantic = hasRichCdp;
+  const attachVision = !hasRichCdp && Boolean(cap?.ok && cap?.imageBase64);
 
   const systemPrompt = [
     'You are kili Skydive v2 — a calm, surgical, high-precision computer-use agent.',
