@@ -668,10 +668,12 @@ def handle_window_action(cmd: dict) -> dict:
     else:
         target_hwnd = None
         target_title = ""
+        best_score = 0
+        q_tokens = [tok for tok in query.replace("-", " ").replace("|", " ").split() if len(tok) >= 3]
         WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
         def _cb(hwnd, _lparam):
-            nonlocal target_hwnd, target_title
+            nonlocal target_hwnd, target_title, best_score
             if not user32.IsWindowVisible(hwnd):
                 return True
             length = user32.GetWindowTextLengthW(hwnd)
@@ -683,16 +685,25 @@ def handle_window_action(cmd: dict) -> dict:
             low = title.lower()
             if "localhost:4173" in low or "127.0.0.1:4173" in low or "localhost:5173" in low:
                 return True
+            score = 0
             if query in low:
+                score = 100
+            else:
+                for tok in q_tokens:
+                    if tok in low:
+                        score += 25 if tok not in ("google", "microsoft", "app", "window") else 10
+            if score > best_score:
+                best_score = score
                 target_hwnd = hwnd
                 target_title = title
-                return False
             return True
 
         try:
             user32.EnumWindows(WNDENUMPROC(_cb), 0)
         except Exception:
             pass
+        if best_score < 20:
+            target_hwnd = None
     if not target_hwnd:
         return {"ok": False, "error": f"No open window matching '{query}'"}
     try:

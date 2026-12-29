@@ -393,7 +393,7 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
       ok: true,
       action: hasCoords
         ? { action, x: Math.max(10, Math.min(990, Math.round(Number(raw.x)))), y: Math.max(10, Math.min(990, Math.round(Number(raw.y)))), amount }
-        : { action, amount },
+        : { action, x: 500, y: 500, amount },
     };
   }
 
@@ -584,27 +584,49 @@ async function runReadScreenOcr() {
   return { ok: false, elements: [], error: 'OCR unavailable or timed out' };
 }
 
+function charBigrams(s) {
+  const clean = String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const set = new Set();
+  for (let i = 0; i < clean.length - 1; i++) set.add(clean.slice(i, i + 2));
+  return set;
+}
+
+function diceSim(a, b) {
+  const ba = charBigrams(a);
+  const bb = charBigrams(b);
+  if (!ba.size || !bb.size) return 0;
+  let inter = 0;
+  for (const g of ba) if (bb.has(g)) inter++;
+  return (2 * inter) / (ba.size + bb.size);
+}
+
 async function findTextOnScreen(label) {
   const ocr = await runReadScreenOcr();
   if (!ocr.ok || !ocr.elements.length) {
     return { ok: false, error: ocr.error || 'No readable text on screen' };
   }
-  const q = String(label || '').toLowerCase().trim();
+  const rawQ = String(label || '').toLowerCase().trim();
+  // Strip generic UI noun suffixes models often append ("Srihari profile card" -> "Srihari")
+  const q = rawQ.replace(/\b(button|card|profile|icon|tab|link|menu|item|field|box|input|label)\b/g, '').replace(/\s+/g, ' ').trim() || rawQ;
   let best = null;
   let bestScore = 0;
   for (const el of ocr.elements) {
     const t = String(el.t || '').toLowerCase().trim();
     if (!t) continue;
     let score = 0;
-    if (t === q) score = 100;
-    else if (t.includes(q)) score = 70 - Math.min(25, Math.abs(t.length - q.length));
-    else if (q.includes(t) && t.length >= 3) score = 45;
+    if (t === q || t === rawQ) score = 100;
+    else if (t.includes(q)) score = 78 - Math.min(20, Math.abs(t.length - q.length));
+    else if (q.includes(t) && t.length >= 3) score = 55;
+    else {
+      const sim = Math.max(diceSim(t, q), ...t.split(/\s+/).map((w) => diceSim(w, q)));
+      if (sim >= 0.48) score = Math.round(sim * 70);
+    }
     if (score > bestScore) {
       bestScore = score;
       best = el;
     }
   }
-  if (!best) return { ok: false, error: `Text "${label}" not found on screen` };
+  if (!best || bestScore < 34) return { ok: false, error: `Text "${label}" not found on screen` };
   return { ok: true, x: best.x, y: best.y, matched: best.t };
 }
 
@@ -793,7 +815,8 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
     const systemPrompt = [
       'You are kili — a general-purpose Windows desktop & web AI agent.',
       'Navigate ANY open window, installed app, or web page using these universal primitives:',
-      '- click_text: EXACT OCR-grounded click/double_click/right_click on ANY visible button, menu, tab, or link text on screen! ALWAYS prefer click_text over guessing raw pixels!',
+      '- click_text: EXACT OCR-grounded click/double_click/right_click on ANY visible button, menu, tab, or link text on screen! Pass the short visible text itself (e.g. "Srihari", NOT "Srihari profile card").',
+      '- draw_in_paint: Render artwork PNG via Pillow pythonScript (saving to OUT_PATH) and open it directly in MS Paint in ONE step (do NOT open_app paint separately first!).',
       '- read_screen / save_note: Read visible text from the current window and store it in STITCH NOTES so you can switch to another app (Excel/Word/Notepad/Gmail) and stitch it there!',
       '- focus_window: Bring ANY already-open window from OPEN WINDOWS to the front before typing/clicking in it.',
       '- window_action: minimize / maximize / restore / close any non-kili window.',
