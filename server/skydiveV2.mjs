@@ -9,7 +9,7 @@
  * Single-call Batched Macro Planner (glm5.3-flash, ~380ms TTFB) emits 1-5 actions per turn
  * and verifies window/URL changes immediately after execution.
  */
-import { executeDrawInPaint, executeOpenApp, executeOpenUrl, executeSearchWeb } from './agentActions.mjs';
+import { executeDrawInPaint, executeOpenApp, executeOpenUrl, executeSearchWeb, executeWriteCode } from './agentActions.mjs';
 import { getCdpDomMap, probeCdp, runCdpAction } from './cdpDriver.mjs';
 import { captureDesktop, getUiTree, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext } from './memoryStore.mjs';
@@ -50,17 +50,14 @@ function isDangerousAction(act) {
 }
 
 async function callPlanner(apiKey, systemPrompt, userPrompt, imageBase64 = null, preferredModel = 'auto') {
-  // Real live-benchmarked Sarvam models on this key:
-  //  - gemma4: 240-467ms ultra-fast vision (0 reasoning tokens!)
-  //  - qwen38-27b: ~672-1132ms sharp GUI grounding + thinking vision
-  //  - deepseekv4.1-flash-1017-interactive: ~1584ms interactive multimodal reasoning!
-  //  - glm5.3-flash / glm5.3: fast text/DOM batching (no image support)
+  // DEFAULT TO ULTRA-FAST gemma4 (240-540ms, 0 thinking tokens!) so live voice feels conversational!
+  // Only escalate to qwen38-27b / deepseek-interactive when explicitly requested or gemma4 fails to parse.
   const useVision = Boolean(imageBase64);
   let model = 'glm5.3-flash';
   if (useVision) {
-    if (preferredModel === 'fast') model = 'gemma4';
-    else if (preferredModel === 'deep') model = 'deepseekv4.1-flash-1017-interactive';
-    else model = 'qwen38-27b';
+    if (preferredModel === 'deep') model = 'deepseekv4.1-flash-1017-interactive';
+    else if (preferredModel === 'precise') model = 'qwen38-27b';
+    else model = 'gemma4';
   } else if (preferredModel === 'deep') {
     model = 'glm5.3';
   }
@@ -84,8 +81,8 @@ async function callPlanner(apiKey, systemPrompt, userPrompt, imageBase64 = null,
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
       ],
-      temperature: 0.1,
-      max_tokens: model.includes('deepseek') ? 1800 : 1100,
+      temperature: 0.15,
+      max_tokens: model.includes('deepseek') ? 1600 : model === 'gemma4' ? 560 : 900,
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -111,6 +108,13 @@ async function executeSingleAction(act) {
       filename: String(act.filename || 'kili_art.png'),
       pythonScript: String(act.pythonScript || act.script || ''),
       strokes: Array.isArray(act.strokes) ? act.strokes : null,
+    });
+  }
+  if (type === 'write_file' || type === 'write_code' || type === 'create_file') {
+    return executeWriteCode({
+      filename: String(act.filename || 'kili_sheet.csv'),
+      content: String(act.content || ''),
+      openInBrowser: act.openInBrowser !== false,
     });
   }
   if (type === 'click' || type === 'double_click' || type === 'right_click' || type === 'move' || type === 'type' || type === 'hotkey' || type === 'scroll' || type === 'wait') {
@@ -206,20 +210,21 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     'You are kili Skydive v2 — a calm, surgical, high-precision computer-use agent.',
     'STRICT PRIORITY ORDER:',
     '1. If Chrome CDP DOM elements are listed, use EXACT cdp_click / cdp_type / cdp_navigate with those selectors/labels.',
-    '2. For launching websites/searches/apps ("open gmail", "open paint", "hackathons in Kochi"), ALWAYS use open_url, search_web, or open_app (use mspaint, chrome, vscode, notepad) — NEVER click taskbar pixels!',
-    '3. For drawing requests ("draw Ronaldo in MS Paint"), ALWAYS use draw_in_paint with a complete Pillow pythonScript saving to OUT_PATH — never click random canvas points!',
-    '4. For jokes, recipes, banter, or questions in ANY language (Malayalam, Hindi, Tamil, English), ANSWER DIRECTLY, warmly, and naturally in the SAME LANGUAGE inside "spoken" and set done:true, actions:[]. NEVER say "conversational statement requiring no computer action"!',
-    '5. Once open_url or search_web satisfies the user request, set done:true immediately — do NOT follow up with random clicks!',
-    '6. NEVER invent random click coordinates or click on blank/unlabelled areas! NEVER target kili itself (localhost:4173).',
+    '2. For launching websites/searches/apps ("open gmail", "open excel", "open word", "open paint", "hackathons in Kochi"), ALWAYS use open_url, search_web, or open_app (use excel, word, powerpoint, mspaint, chrome, vscode, notepad) — NEVER click taskbar pixels!',
+    '3. For Excel / spreadsheet / table requests ("put it in an Excel sheet", "make a CSV"), ALWAYS use write_file with a .csv filename and complete CSV rows — it opens straight in Microsoft Excel automatically!',
+    '4. For drawing requests ("draw Ronaldo in MS Paint"), ALWAYS use draw_in_paint with a complete Pillow pythonScript saving to OUT_PATH — never click random canvas points!',
+    '5. For jokes, recipes, banter, or questions in ANY language (Malayalam, Hindi, Hinglish, Tamil, English), ANSWER DIRECTLY, warmly, and punchily in the SAME LANGUAGE inside "spoken" and set done:true, actions:[].',
+    '6. Once open_url, search_web, write_file, or open_app satisfies the request, set done:true immediately — do NOT follow up with random clicks!',
+    '7. NEVER invent random click coordinates or target kili itself (localhost:4173).',
     'Return ONLY raw JSON:',
     '{',
     '  "thought": "1 short crisp factual sentence",',
-    '  "spoken": "Direct natural voice reply in the SAME language the user spoke",',
+    '  "spoken": "Direct crisp natural voice reply in the SAME language the user spoke",',
     '  "done": false,',
     '  "risk": "safe | confirm",',
     '  "cursor": null,',
     '  "actions": [',
-    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|search_web|draw_in_paint|wait", "selector":"", "label":"", "text":"", "query":"", "url":"", "app":"", "filename":"", "pythonScript":"", "browser":"chrome", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
+    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|search_web|write_file|draw_in_paint|wait", "selector":"", "label":"", "text":"", "query":"", "url":"", "app":"", "filename":"", "content":"", "pythonScript":"", "browser":"chrome", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
     '  ]',
     '}',
   ].join('\n');
@@ -241,14 +246,14 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     .filter(Boolean)
     .join('\n\n');
 
-  // 2) Plan batched macro actions (uses qwen38-27b / deepseek-interactive / gemma4 for vision, glm5.3-flash for CDP)
+  // 2) Plan batched macro actions (ultra-fast gemma4 default for real-time voice speed; escalates to qwen38-27b on parse miss!)
   const preferredModel = String(body.modelMode || 'auto');
   const tPlan = Date.now();
   let planned = await callPlanner(apiKey, systemPrompt, userPrompt, attachVision ? cap.imageBase64 : null, preferredModel);
   let parsed = parseJson(planned.raw);
-  // Graceful fallback to ultra-fast gemma4 vision (467ms) if thinking VLM returned malformed/empty JSON
-  if (!parsed && attachVision && planned.model !== 'gemma4') {
-    planned = await callPlanner(apiKey, systemPrompt, userPrompt, cap.imageBase64, 'fast');
+  // Graceful upgrade to qwen38-27b if gemma4 returned malformed/empty JSON
+  if (!parsed && attachVision && planned.model !== 'qwen38-27b') {
+    planned = await callPlanner(apiKey, systemPrompt, userPrompt, cap.imageBase64, 'precise');
     parsed = parseJson(planned.raw);
   }
   if (!parsed && attachVision) {
@@ -334,11 +339,11 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const execMs = Date.now() - tExec;
   const totalMs = Date.now() - started;
 
-  // Auto-complete right after a clean search_web / draw_in_paint so we never waste extra steps randomly clicking!
+  // Auto-complete right after a clean search_web / write_file / draw_in_paint so we never waste extra steps randomly clicking!
   const autoDone =
     execResults.length > 0 &&
     execResults.every((x) => x.ok) &&
-    safeActions.some((a) => a.action === 'search_web' || a.action === 'draw_in_paint');
+    safeActions.some((a) => a.action === 'search_web' || a.action === 'write_file' || a.action === 'draw_in_paint' || a.action === 'open_app');
 
   const execSummary = execResults.map((x) => `${x.action}${x.detail ? `(${String(x.detail).slice(0, 40)})` : ''}=${x.ok ? 'ok' : 'err'}`).join(', ') || 'none';
   if (parsed.thought || execResults.length > 0) {

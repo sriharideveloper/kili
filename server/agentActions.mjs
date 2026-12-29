@@ -75,6 +75,25 @@ const IDE_PATHS = {
   antigravity: [path.join(LOCAL_APP_DATA, 'Programs\\Antigravity\\Antigravity.exe')],
 };
 
+const OFFICE_PATHS = {
+  excel: [
+    'C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE',
+    'C:\\Program Files (x86)\\Microsoft Office\\root\\Office16\\EXCEL.EXE',
+    'C:\\Program Files\\Microsoft Office\\Office16\\EXCEL.EXE',
+    'C:\\Program Files\\Microsoft Office\\Office15\\EXCEL.EXE',
+  ],
+  word: [
+    'C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE',
+    'C:\\Program Files (x86)\\Microsoft Office\\root\\Office16\\WINWORD.EXE',
+    'C:\\Program Files\\Microsoft Office\\Office16\\WINWORD.EXE',
+  ],
+  powerpoint: [
+    'C:\\Program Files\\Microsoft Office\\root\\Office16\\POWERPNT.EXE',
+    'C:\\Program Files (x86)\\Microsoft Office\\root\\Office16\\POWERPNT.EXE',
+    'C:\\Program Files\\Microsoft Office\\Office16\\POWERPNT.EXE',
+  ],
+};
+
 export function detectInstalledTools() {
   const browsers = Object.keys(BROWSER_PATHS).filter((b) => Boolean(firstExisting(BROWSER_PATHS[b])));
   const ides = Object.keys(IDE_PATHS).filter((i) => Boolean(firstExisting(IDE_PATHS[i])));
@@ -169,6 +188,9 @@ const APP_MAP = {
   notepad: { kind: 'cmd', cmd: 'notepad.exe', args: [], label: 'Notepad' },
   calculator: { kind: 'cmd', cmd: 'calc.exe', args: [], label: 'Calculator' },
   explorer: { kind: 'cmd', cmd: 'explorer.exe', args: [AGENT_WORKSPACE], label: 'File Explorer' },
+  excel: { kind: 'office', app: 'excel', fallbackUrl: 'https://sheets.google.com', label: 'Microsoft Excel' },
+  word: { kind: 'office', app: 'word', fallbackUrl: 'https://docs.google.com', label: 'Microsoft Word' },
+  powerpoint: { kind: 'office', app: 'powerpoint', fallbackUrl: 'https://slides.google.com', label: 'Microsoft PowerPoint' },
 };
 
 export async function executeOpenUrl(url, browser = 'default') {
@@ -263,6 +285,20 @@ const APP_ALIASES = {
   'google drive': 'drive',
   'google calendar': 'calendar',
   'whatsapp web': 'whatsapp',
+  msexcel: 'excel',
+  'ms excel': 'excel',
+  'ms-excel': 'excel',
+  'microsoft excel': 'excel',
+  spreadsheet: 'excel',
+  xlsx: 'excel',
+  csv: 'excel',
+  msword: 'word',
+  'ms word': 'word',
+  'microsoft word': 'word',
+  winword: 'word',
+  ppt: 'powerpoint',
+  msppt: 'powerpoint',
+  'microsoft powerpoint': 'powerpoint',
 };
 
 export async function executeOpenApp(appKey, browser = 'default') {
@@ -297,6 +333,15 @@ export async function executeOpenApp(appKey, browser = 'default') {
   }
   if (entry.kind === 'ide') {
     return executeOpenInIde({ ide: entry.ide });
+  }
+  if (entry.kind === 'office') {
+    const exe = firstExisting(OFFICE_PATHS[entry.app] || []);
+    if (exe) {
+      const ok = await spawnDetached(exe, []);
+      return { ok, action: 'open_app', target: entry.label, summary: ok ? `Launched ${entry.label}` : `Failed to launch ${entry.label}` };
+    }
+    const out = await openExternal(entry.fallbackUrl, browser);
+    return { ok: out.ok, action: 'open_app', target: entry.fallbackUrl, summary: `Opened web alternative for ${entry.label}` };
   }
   const ok = await spawnDetached(entry.cmd, entry.args);
   return { ok, action: 'open_app', target: entry.label, summary: ok ? `Launched ${entry.label}` : `Failed to launch ${entry.label}` };
@@ -340,6 +385,16 @@ export async function executeWriteCode({ filename, content, openInBrowser = true
       const url = `http://localhost:${process.env.KILI_ACTUAL_PORT || process.env.PORT || 4173}${previewUrl}`;
       const out = await openExternal(url, browser);
       if (out.usedBrowser !== 'default') notes.push(`opened in ${out.usedBrowser}`);
+    } else if (openInBrowser && (safeName.endsWith('.csv') || safeName.endsWith('.tsv'))) {
+      previewUrl = `/workspace/${encodeURIComponent(safeName)}`;
+      const excelExe = firstExisting(OFFICE_PATHS.excel);
+      if (excelExe) {
+        const opened = await spawnDetached(excelExe, [full]);
+        if (opened) notes.push('opened in Microsoft Excel');
+      } else {
+        const out = await openExternal(full, browser);
+        if (out.ok) notes.push('opened spreadsheet');
+      }
     }
     if (openInIde) {
       const ideRes = await executeOpenInIde({ filename: safeName, ide: openInIde });

@@ -652,12 +652,12 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       'You are kili TANDEM — a hyperintelligent Windows desktop & business AI Chief of Staff.',
       'Be smart: ALWAYS pick the FASTEST, CLEANEST, MOST RELIABLE tool instead of fragile mouse clicks!',
       'POWER TOOLS (preferred over clicking!):',
-      '- write_file: Build polished, self-contained HTML reports/calculators/dashboards/tables, CSV sheets, Markdown notes, or Python code straight into workspace and open live. ALWAYS use this for "build/make/create/compare/report/calculator/sheet".',
+      '- write_file: Build polished HTML reports/calculators/dashboards, .csv spreadsheets (opens straight in Microsoft Excel!), Markdown notes, or Python code straight into workspace and open live. ALWAYS use this for "excel/sheet/table/build/make/create/compare/report/calculator".',
       '- draw_in_paint: Render crisp Pillow Python artwork (set pythonScript saving to OUT_PATH) into a PNG and open it directly in MS Paint! ALWAYS use this when asked to "draw X in Paint".',
       '- draft_email: Pre-fill a complete Gmail compose draft (to, subject, body). Never auto-send.',
       '- search_web: Open a live Google search query in Chrome (and set done:true when the user just asked to show/find/search!).',
       '- remember: Save any lasting user preference/business detail ("always use Chrome", "my shop name is...").',
-      '- open_app / open_url / open_ide: Launch apps (use mspaint, chrome, vscode, notepad, calculator), URLs, or VS Code directly (NEVER click taskbar icons!).',
+      '- open_app / open_url / open_ide: Launch apps (use excel, word, powerpoint, mspaint, chrome, vscode, notepad, calculator), URLs, or VS Code directly (NEVER click taskbar icons!).',
       '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are listed.',
       '- click / double_click / right_click / type / hotkey / scroll: Only when needed on visible GUI targets (exact normalized coords 2..998; omit x/y if unsure, never guess center).',
       'MODE:',
@@ -723,11 +723,14 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         .join('\n\n');
 
       // LANES 2, 3, 4: TRUE SPECULATIVE PARALLEL INFERENCE!
+      // Use ultra-fast gemma4 (~500ms) for conversational Q&A/banter so replies feel instant!
       const primaryModel = stuckEscalated
         ? 'deepseekv4.1-flash-1017-interactive'
-        : hasCdp && !questionHint
-          ? 'glm5.3-flash'
-          : 'qwen38-27b';
+        : questionHint
+          ? 'gemma4'
+          : hasCdp
+            ? 'glm5.3-flash'
+            : 'qwen38-27b';
 
       const eyesPromise = cap?.imageBase64
         ? runGemmaEyes(apiKey, cap.imageBase64, goal, streamAbort.signal).then((e) => {
