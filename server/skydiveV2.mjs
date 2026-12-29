@@ -14,6 +14,12 @@ import { getCdpDomMap, probeCdp, runCdpAction } from './cdpDriver.mjs';
 import { captureDesktop, getUiTree, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext } from './memoryStore.mjs';
 import { recordAudit } from './safetyNet.mjs';
+import {
+  checkCredentialPrompt,
+  checkUnsafeAction,
+  isKiliWindow,
+  isLocalIpPrompt,
+} from './secretGuard.mjs';
 
 const SARVAM_BASE = 'https://api.sarvam.ai';
 const _recentHybridGoals = new Map();
@@ -141,6 +147,40 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     };
   }
 
+  // Hard privacy & security guard BEFORE any screenshot or LLM call!
+  const credBlock = checkCredentialPrompt(goal);
+  if (credBlock) {
+    recordAudit({ tool: 'security_guard', action: 'credential_block', detail: goal.slice(0, 80), risk: 'blocked', ok: true, durationMs: Date.now() - started });
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        thought: credBlock,
+        spoken: 'For your security, I cannot look up or reveal passwords or keys.',
+        done: true,
+        actions: [],
+        execResults: [],
+        telemetry: { perceptionMs: 0, planMs: 0, execMs: 0, totalMs: Date.now() - started, mode: 'blocked', model: 'security-guard', batchSize: 0 },
+      },
+    };
+  }
+  if (isLocalIpPrompt(goal)) {
+    const ipMsg = 'For security, I will not launch cmd/PowerShell or run ipconfig autonomously. Open Windows Settings → Network & internet → Properties to view your IP safely.';
+    recordAudit({ tool: 'security_guard', action: 'ip_shell_block', detail: goal.slice(0, 80), risk: 'blocked', ok: true, durationMs: Date.now() - started });
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        thought: ipMsg,
+        spoken: 'Open Windows Settings, Network and internet, to check your IP safely.',
+        done: true,
+        actions: [],
+        execResults: [],
+        telemetry: { perceptionMs: 0, planMs: 0, execMs: 0, totalMs: Date.now() - started, mode: 'blocked', model: 'security-guard', batchSize: 0 },
+      },
+    };
+  }
+
   const policy = ['guide', 'ask', 'act'].includes(body.policy) ? body.policy : 'act';
   const history = Array.isArray(body.history) ? body.history.slice(-8) : [];
   const dryRun = Boolean(body.dryRun) || policy === 'guide';
@@ -235,8 +275,13 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   // Hard anti-gibberish + anti-loop safety check:
   // Refuse ungrounded pixel clicks AND refuse repeating the exact same action signature already executed in this run!
   const histText = history.join(' ').toLowerCase();
+  const activeTitle = uiTree.title || cap?.windowTitle || '';
   const safeActions = actions.filter((act) => {
+    if (checkUnsafeAction(act)) return false;
     const a = String(act?.action || '').toLowerCase();
+    if (a === 'click' || a === 'double_click' || a === 'right_click' || a === 'type') {
+      if (isKiliWindow(activeTitle)) return false;
+    }
     if (a === 'click' || a === 'double_click' || a === 'right_click') {
       const hasX = Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y));
       if (!hasX) return false;

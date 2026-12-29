@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isShellApp } from './secretGuard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const AGENT_WORKSPACE = path.resolve(__dirname, '..', 'agent_workspace');
@@ -255,10 +256,6 @@ const APP_ALIASES = {
   'file explorer': 'explorer',
   files: 'explorer',
   calc: 'calculator',
-  'windows terminal': 'terminal',
-  cmd: 'terminal',
-  powershell: 'terminal',
-  wt: 'terminal',
   'google mail': 'gmail',
   'google docs': 'docs',
   'google sheets': 'sheets',
@@ -270,7 +267,19 @@ const APP_ALIASES = {
 
 export async function executeOpenApp(appKey, browser = 'default') {
   const rawKey = String(appKey || '').toLowerCase().trim().replace(/\s+/g, ' ');
+  if (isShellApp(rawKey)) {
+    return {
+      ok: false,
+      summary: 'Blocked autonomous launch of system shell (cmd / PowerShell / Terminal) for your security.',
+    };
+  }
   const key = APP_ALIASES[rawKey] || APP_ALIASES[rawKey.replace(/[-_]+/g, ' ')] || rawKey.replace(/[-_\s]+/g, '');
+  if (isShellApp(key)) {
+    return {
+      ok: false,
+      summary: 'Blocked autonomous launch of system shell (cmd / PowerShell / Terminal) for your security.',
+    };
+  }
   const entry = APP_MAP[rawKey] || APP_MAP[key];
   if (!entry) {
     return { ok: false, summary: `Unknown app "${rawKey}". Installed browsers: ${detectInstalledTools().browsers.join(', ')}` };

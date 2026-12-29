@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redactSecrets } from './secretGuard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUDIT_FILE = path.resolve(__dirname, '..', 'agent_workspace', '.kili_audit.jsonl');
@@ -23,7 +24,7 @@ export function recordAudit({ tool, action, detail, risk = 'safe', ok = true, du
     ts: Date.now(),
     tool: String(tool || 'agent'),
     action: String(action || ''),
-    detail: String(detail || '').slice(0, 260),
+    detail: redactSecrets(detail).slice(0, 260),
     risk, // 'safe' | 'approved' | 'pending' | 'blocked' | 'skipped'
     ok: Boolean(ok),
     durationMs: Math.round(Number(durationMs) || 0),

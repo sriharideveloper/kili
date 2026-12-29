@@ -33,6 +33,12 @@ import {
 } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { recordAudit } from './safetyNet.mjs';
+import {
+  checkCredentialPrompt,
+  checkUnsafeAction,
+  isKiliWindow as isSelfWindow,
+  isLocalIpPrompt,
+} from './secretGuard.mjs';
 
 const SARVAM_BASE = 'https://api.sarvam.ai';
 const ALLOWED_ACTIONS = new Set([
@@ -151,8 +157,7 @@ function normalizeSafeUrl(raw) {
 }
 
 function isKiliWindow(title) {
-  const t = String(title || '').toLowerCase();
-  return /\bkili\b.*(open skydive|desktop|business|pulse)|localhost:4173|127\.0\.0\.1:4173|localhost:5173/.test(t);
+  return isSelfWindow(title);
 }
 
 function isPureQuestionGoal(goal) {
@@ -191,6 +196,9 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
   if (action === 'compose_email' || action === 'email') action = 'draft_email';
   if (action === 'google' || action === 'search') action = 'search_web';
   if (!ALLOWED_ACTIONS.has(action)) return { ok: false, reason: `unsupported:${action}` };
+
+  const unsafeReason = checkUnsafeAction({ ...raw, action });
+  if (unsafeReason) return { ok: false, reason: 'blocked_security', detail: unsafeReason };
 
   if (COORD_ACTIONS.has(action)) {
     if (isKiliWindow(activeWindowTitle)) return { ok: false, reason: 'blocked_self_window' };
@@ -609,6 +617,23 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       return;
     }
 
+    // Hard privacy & security guard BEFORE any screenshot or LLM call!
+    const credBlock = checkCredentialPrompt(goal);
+    if (credBlock) {
+      sseWrite(res, 'answer', { text: credBlock, model: 'security-guard', safetyState: 'blocked' });
+      recordAudit({ tool: 'security_guard', action: 'credential_block', detail: goal.slice(0, 80), risk: 'blocked', ok: true, durationMs: 0 });
+      finish({ reason: 'security_blocked', message: credBlock });
+      return;
+    }
+
+    if (isLocalIpPrompt(goal)) {
+      const ipMsg = 'For security, I will not open cmd/PowerShell or run ipconfig autonomously. Open Windows Settings → Network & internet → Properties to view your IP safely.';
+      sseWrite(res, 'answer', { text: ipMsg, model: 'security-guard', safetyState: 'blocked' });
+      recordAudit({ tool: 'security_guard', action: 'ip_shell_block', detail: goal.slice(0, 80), risk: 'blocked', ok: true, durationMs: 0 });
+      finish({ reason: 'security_blocked', message: ipMsg });
+      return;
+    }
+
     let memory = { recentTurns: [], facts: [] };
     try {
       memory = getMemoryContext();
@@ -840,12 +865,14 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       }
 
       if (safeActions.length === 0) {
-        const why = droppedReasons.includes('blocked_self_window')
-          ? 'Switch out of the kili window first so I do not click my own controls.'
-          : droppedReasons.includes('duplicate')
-            ? 'Stopped to avoid repeating the same action.'
-            : parsed.answer || parsed.thought || 'No safe action needed.';
-        finish({ reason: 'no_safe_action', message: why });
+        const why = droppedReasons.includes('blocked_security')
+          ? 'Blocked a shell or credential-revealing action for your security.'
+          : droppedReasons.includes('blocked_self_window')
+            ? 'Switch out of the kili window first so I do not click my own controls.'
+            : droppedReasons.includes('duplicate')
+              ? 'Stopped to avoid repeating the same action.'
+              : parsed.answer || parsed.thought || 'No safe action needed.';
+        finish({ reason: droppedReasons.includes('blocked_security') ? 'security_blocked' : 'no_safe_action', message: why });
         break;
       }
 
