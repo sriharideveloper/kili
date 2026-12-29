@@ -246,66 +246,94 @@ export function DesktopAgentView({
           if (ctrl.signal.aborted) break;
           setStatusLabel(`Step ${step + 1}/${maxSteps} · hybrid`);
 
-          // Fast path: route non-guide desktop tasks straight to Skydive v2 Hybrid (CDP + Win32 UI tree + batched glm5.3-flash)
-          if (skydiveMode !== 'guide' && desktopAvailable && !usingDisplayMedia) {
+          // Primary path: route desktop voice & Run → straight through kili · TANDEM SSE stream
+          // (mission checklist, live cursor_plan ripple, click_text OCR, read_screen stitching, window_action, dHash verify, DeepSeek escalation!)
+          if (desktopAvailable && !usingDisplayMedia) {
             try {
-              const hyHdrs: Record<string, string> = { 'Content-Type': 'application/json' };
+              const tHdrs: Record<string, string> = { 'Content-Type': 'application/json' };
               const userSk = getSessionApiKey();
-              if (userSk) hyHdrs['x-sarvam-key'] = userSk;
-              const hyRes = await fetch('/api/skydive/hybrid-step', {
+              if (userSk) tHdrs['x-sarvam-key'] = userSk;
+              const tRes = await fetch('/api/skydive/tandem', {
                 method: 'POST',
                 credentials: 'include',
-                headers: hyHdrs,
+                headers: tHdrs,
                 signal: ctrl.signal,
-                body: JSON.stringify({
-                  goal: activeGoal,
-                  policy,
-                  history: history.map((h) => `${h.thought}: ${h.summary}`),
-                }),
+                body: JSON.stringify({ goal: activeGoal, policy, maxSteps: Math.max(maxSteps, 8) }),
               });
-              const hy = (await hyRes.json().catch(() => ({}))) as {
-                ok?: boolean;
-                thought?: string;
-                spoken?: string;
-                done?: boolean;
-                needsApproval?: boolean;
-                execResults?: Array<{ action: string; ok: boolean; detail: string }>;
-                telemetry?: { totalMs: number; model: string; mode: string };
-                error?: string;
-              };
-              if (hyRes.ok && hy.ok) {
-                const summary =
-                  (hy.execResults || []).map((r) => `${r.action}: ${r.ok ? r.detail || 'ok' : r.detail || 'failed'}`).join(' · ') ||
-                  'No blind click taken';
-                setLastLatency(hy.telemetry?.totalMs ?? null);
-                setModelLabel(`${hy.telemetry?.mode || 'hybrid'} · ${hy.telemetry?.model || 'glm5.3-flash'}`);
-                setLogs((prev) => [
-                  ...prev,
-                  {
-                    id: `hy-${Date.now()}-${step}`,
-                    stepNum: step + 1,
-                    thought: hy.thought || 'Planned step',
-                    summary,
-                    latencyMs: hy.telemetry?.totalMs || 0,
-                    model: hy.telemetry?.model || 'glm5.3-flash',
-                  },
-                ]);
-                history.push({ thought: hy.thought || '', summary });
-                if (hy.spoken) onSpeak(hy.spoken);
-                const failed = (hy.execResults || []).some((r) => !r.ok);
-                if (hy.needsApproval) {
-                  setStatusLabel('Paused — confirm risky action');
-                  break;
+              if (tRes.ok && tRes.body) {
+                const reader = tRes.body.getReader();
+                const dec = new TextDecoder();
+                let buf = '';
+                let spokeEyes = false;
+                let lastEyes = '';
+                let idx = 0;
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  buf += dec.decode(value, { stream: true });
+                  let sp = buf.indexOf('\n\n');
+                  while (sp !== -1) {
+                    const frame = buf.slice(0, sp);
+                    buf = buf.slice(sp + 2);
+                    sp = buf.indexOf('\n\n');
+                    let ev = 'message';
+                    const dataLines: string[] = [];
+                    for (const line of frame.split('\n')) {
+                      if (line.startsWith(':')) continue;
+                      if (line.startsWith('event:')) ev = line.slice(6).trim();
+                      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+                    }
+                    if (!dataLines.length) continue;
+                    let p: Record<string, unknown> = {};
+                    try { p = JSON.parse(dataLines.join('\n')) as Record<string, unknown>; } catch { continue; }
+                    if (ev === 'eyes' && p.ok && p.text) {
+                      lastEyes = String(p.text);
+                      setStatusLabel(lastEyes);
+                      if (!spokeEyes) { spokeEyes = true; onSpeak(lastEyes); }
+                    } else if (ev === 'plan') {
+                      setModelLabel(`tandem · ${String(p.model || 'gemma4')}`);
+                      if (p.ms) setLastLatency(Number(p.ms));
+                      if (p.thought) {
+                        idx += 1;
+                        setLogs((prev) => [...prev, { id: `td-${Date.now()}-${idx}`, stepNum: Number(p.step || idx), thought: String(p.thought), summary: 'planned', latencyMs: Number(p.ms || 0), model: String(p.model || 'tandem') }]);
+                      }
+                    } else if (ev === 'cursor_plan') {
+                      const cx = Number(p.x), cy = Number(p.y);
+                      const lbl = String(p.label || p.action || '');
+                      const nxt = String(p.next || '');
+                      if (Number.isFinite(cx) && Number.isFinite(cy)) {
+                        setCursor({ x: cx, y: cy, label: lbl });
+                        trail.push({ x: cx, y: cy });
+                        setCursorTrail([...trail.slice(-10)]);
+                      }
+                      setStatusLabel(nxt ? `Going to: ${lbl} · Next: ${nxt}` : `Going to: ${lbl}`);
+                    } else if (ev === 'answer' && p.text) {
+                      const ansText = String(p.text);
+                      setLogs((prev) => [...prev, { id: `ans-${Date.now()}`, stepNum: 1, thought: 'Answer', summary: ansText, latencyMs: 0, model: String(p.model || 'tandem') }]);
+                      setStatusLabel(ansText.slice(0, 96));
+                      onSpeak(ansText);
+                    } else if (ev === 'exec') {
+                      idx += 1;
+                      setLogs((prev) => [...prev, { id: `ex-${Date.now()}-${idx}`, stepNum: Number(p.step || idx), thought: String(p.action || ''), summary: `${p.ok ? 'ok' : 'err'}${p.detail ? ` · ${String(p.detail)}` : ''}`, latencyMs: 0, model: 'tandem' }]);
+                    } else if (ev === 'artifact') {
+                      const url = p.url ? String(p.url) : undefined;
+                      setLogs((prev) => [...prev, { id: `ar-${Date.now()}`, stepNum: idx + 1, thought: `Created ${String(p.kind || 'item')}`, summary: String(p.label || ''), latencyMs: 0, model: 'tandem', previewUrl: url }]);
+                    } else if (ev === 'escalate') {
+                      setStatusLabel(`Escalating → ${String(p.nextModel || 'deep')}`);
+                    } else if (ev === 'done') {
+                      const msg = String(p.message || 'Done');
+                      const rsn = String(p.reason || 'completed');
+                      setStatusLabel(msg.slice(0, 96));
+                      if (rsn === 'completed' || rsn === 'answered') onAwardXp(30);
+                      if (msg && msg !== lastEyes && rsn !== 'answered') onSpeak(msg);
+                    }
+                  }
                 }
-                if (hy.done || failed || !(hy.execResults || []).length) {
-                  setStatusLabel(hy.done ? 'Completed' : failed ? 'Stopped (step failed)' : 'Ready (connect Debug Chrome for web clicks)');
-                  if (hy.done) onAwardXp(30);
-                  break;
-                }
-                continue;
+                break;
               }
-            } catch {
-              // fall through cleanly only if hybrid endpoint fails
+            } catch (err) {
+              if ((err as { name?: string })?.name === 'AbortError') break;
+              // fall through cleanly only if SSE stream unavailable
             }
           }
 

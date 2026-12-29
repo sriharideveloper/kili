@@ -203,14 +203,44 @@ export async function getCdpDomMap(maxItems = 32) {
   }
 }
 
+export async function listCdpTabs() {
+  const probe = await probeCdp();
+  if (!probe.available) return { ok: false, tabs: [] };
+  return {
+    ok: true,
+    tabs: probe.tabs
+      .filter((t) => !isIgnoredCdpUrl(t.url))
+      .map((t, idx) => ({ index: idx, id: t.id, title: t.title, url: t.url })),
+  };
+}
+
+export async function switchCdpTab(query) {
+  const probe = await probeCdp();
+  if (!probe.available) return { ok: false, error: 'Chrome debug port not connected.' };
+  const q = String(query || '').toLowerCase().trim();
+  const target = probe.tabs.find(
+    (t) => !isIgnoredCdpUrl(t.url) && (t.title.toLowerCase().includes(q) || t.url.toLowerCase().includes(q)),
+  );
+  if (!target) return { ok: false, error: `No tab matching "${query}"` };
+  try {
+    const res = await fetch(`${CDP_BASE}/json/activate/${encodeURIComponent(target.id)}`);
+    return { ok: res.ok, title: target.title, url: target.url };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Tab switch failed' };
+  }
+}
+
 export async function runCdpAction(cmd) {
+  const action = String(cmd.action || '').toLowerCase();
+  if (action === 'cdp_switch_tab') {
+    return switchCdpTab(cmd.target || cmd.label || cmd.title || '');
+  }
   const probe = await probeCdp();
   if (!probe.available) return { ok: false, error: 'Chrome debug port not connected (launch via Skydive Pilot).' };
   const page = pickBestCdpTab(probe.tabs) || (String(cmd.action || '').toLowerCase() === 'cdp_navigate' ? probe.tabs[0] : null);
   if (!page) return { ok: false, error: 'No non-kili web tab open in Debug Chrome.' };
 
   return withPageCdp(page.wsUrl, async (send) => {
-    const action = String(cmd.action || '').toLowerCase();
     if (action === 'cdp_navigate') {
       const safeUrl = normalizeSafeUrl(cmd.url);
       if (!safeUrl) return { ok: false, error: 'Blocked unsafe or invalid URL' };

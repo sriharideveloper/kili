@@ -23,7 +23,7 @@ import {
   executeSearchWeb,
   executeWriteCode,
 } from './agentActions.mjs';
-import { getCdpDomMap, runCdpAction } from './cdpDriver.mjs';
+import { getCdpDomMap, listCdpTabs, runCdpAction } from './cdpDriver.mjs';
 import {
   captureDesktop,
   clearDesktopOverlay,
@@ -50,6 +50,7 @@ const ALLOWED_ACTIONS = new Set([
   'cdp_click',
   'cdp_type',
   'cdp_navigate',
+  'cdp_switch_tab',
   'click',
   'double_click',
   'right_click',
@@ -203,6 +204,7 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
   if (action === 'press_hotkey') action = 'hotkey';
   if (action === 'launch_app') action = 'open_app';
   if (action === 'switch_window' || action === 'activate_window') action = 'focus_window';
+  if (action === 'switch_tab' || action === 'cdp_tab') action = 'cdp_switch_tab';
   if (action === 'write_code' || action === 'create_file' || action === 'save_file') action = 'write_file';
   if (action === 'draw' || action === 'paint' || action === 'draw_paint') action = 'draw_in_paint';
   if (action === 'compose_email' || action === 'email') action = 'draft_email';
@@ -322,6 +324,12 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
     const strokes = Array.isArray(raw.strokes) ? raw.strokes.slice(0, 200) : null;
     if (!pythonScript && (!strokes || !strokes.length)) return { ok: false, reason: 'missing_artwork' };
     return { ok: true, action: { action, filename, pythonScript, strokes } };
+  }
+
+  if (action === 'cdp_switch_tab') {
+    const target = String(raw.target || raw.label || raw.title || '').trim().slice(0, 80);
+    if (!target) return { ok: false, reason: 'missing_tab' };
+    return { ok: true, action: { action, target } };
   }
 
   if (action === 'cdp_click') {
@@ -570,7 +578,7 @@ async function findTextOnScreen(label) {
 
 async function execAction(act, ctx = {}) {
   const t = String(act?.action || '').toLowerCase();
-  if (t === 'cdp_click' || t === 'cdp_type' || t === 'cdp_navigate') return { result: await runCdpAction(act), artifact: null };
+  if (t === 'cdp_click' || t === 'cdp_type' || t === 'cdp_navigate' || t === 'cdp_switch_tab') return { result: await runCdpAction(act), artifact: null };
   if (t === 'open_app') return { result: await executeOpenApp(String(act.app || act.target || '')), artifact: null };
   if (t === 'focus_window') {
     const r = await focusWindow(String(act.target || act.title || act.app || ''));
@@ -760,7 +768,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       '- window_action: minimize / maximize / restore / close any non-kili window.',
       '- open_app: Launch ANY installed app on the PC (auto-discovers Start Menu shortcuts). Raw shells (cmd/PowerShell) are blocked.',
       '- open_url / search_web: Navigate directly in Chrome or open Google Search.',
-      '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are present.',
+      '- cdp_click / cdp_type / cdp_navigate / cdp_switch_tab: Exact DOM automation & tab switching when Chrome Debug is live.',
       '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction on visible targets (exact normalized coords 2..998).',
       '- write_file: Create real files (.html, .csv which opens in Excel, .md, .py) in agent_workspace/.',
       '- draft_email / draw_in_paint / remember / open_ide: General productivity helpers.',
@@ -778,8 +786,9 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
 
       // LANE 1: Parallel fast sensing (CDP + UIA + open windows + BitBlt)
       const senseT0 = Date.now();
-      const [cdpDom, uiTree, winRes, cap] = await Promise.all([
+      const [cdpDom, cdpTabs, uiTree, winRes, cap] = await Promise.all([
         getCdpDomMap(30).catch(() => ({ ok: false, elements: [], url: '', title: '', ms: 0 })),
+        listCdpTabs().catch(() => ({ ok: false, tabs: [] })),
         getUiTree(28).catch(() => ({ ok: false, title: '', controls: [], ms: 0 })),
         listWindows(12).catch(() => ({ ok: false, windows: [] })),
         captureDesktop({ maxWidth: 1280, quality: 66 }).catch(() => ({ ok: false })),
@@ -824,6 +833,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         stepNotes.length ? `ALREADY TRIED:\n${stepNotes.map((n, i) => `${i + 1}. ${n}`).join('\n')}` : '',
         `ACTIVE WINDOW: "${preTitle || 'unknown'}"`,
         openWins.length ? `OPEN WINDOWS (* = active): ${openWins.join(' | ')}` : '',
+        cdpTabs.ok && cdpTabs.tabs.length > 1 ? `CHROME TABS: ${cdpTabs.tabs.slice(0, 8).map((t) => t.title).join(' | ')}` : '',
         appHints.length ? `MATCHING INSTALLED APPS: ${appHints.join(', ')}` : '',
         hasCdp ? `CHROME CDP (${preCdpUrl}):\n${JSON.stringify(cdpDom.elements.slice(0, 26))}` : 'CHROME CDP: not connected.',
         uiTree.ok && uiTree.controls.length ? `WIN32 CONTROLS:\n${JSON.stringify(uiTree.controls.slice(0, 20))}` : '',

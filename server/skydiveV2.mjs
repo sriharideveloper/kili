@@ -366,11 +366,13 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const execMs = Date.now() - tExec;
   const totalMs = Date.now() - started;
 
-  // Auto-complete right after a clean search_web / write_file / draw_in_paint so we never waste extra steps randomly clicking!
+  // Auto-complete right after a clean single-purpose tool call; DO NOT cut off multi-step ("and/then/put/type/paste") goals!
+  const looksMultiStep = /\b(and|then|after|put|type|paste|write|fill|click|copy|read|close|switch|scroll)\b/i.test(goal);
   const autoDone =
     execResults.length > 0 &&
     execResults.every((x) => x.ok) &&
-    safeActions.some((a) => a.action === 'search_web' || a.action === 'write_file' || a.action === 'draw_in_paint' || a.action === 'open_app');
+    (safeActions.some((a) => a.action === 'search_web' || a.action === 'write_file' || a.action === 'draw_in_paint') ||
+      (!looksMultiStep && safeActions.some((a) => a.action === 'open_app')));
 
   const execSummary = execResults.map((x) => `${x.action}${x.detail ? `(${String(x.detail).slice(0, 40)})` : ''}=${x.ok ? 'ok' : 'err'}`).join(', ') || 'none';
   if (parsed.thought || execResults.length > 0) {
