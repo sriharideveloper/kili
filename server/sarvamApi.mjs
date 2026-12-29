@@ -41,6 +41,7 @@ import { handleJarvisRequest } from './jarvisApi.mjs';
 import { handlePulseScan } from './pulseApi.mjs';
 import { checkAndConsumeSarvamQuota, getTrialStatus, getUserQuota } from './quota.mjs';
 import { getHybridStatus, runHybridSkydiveStep } from './skydiveV2.mjs';
+import { handleTandemStream } from './tandemEngine.mjs';
 import { JOB_ROLE_PACKS, listRecentWorkspaceFiles, readWorkspaceFull } from './jobActions.mjs';
 import { clearMemory, forgetFact, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { clearAuditLog, getAuditLog } from './safetyNet.mjs';
@@ -1027,6 +1028,7 @@ export async function dispatchApi(req, res) {
     '/api/coach',
     '/api/skydive/step',
     '/api/skydive/hybrid-step',
+    '/api/skydive/tandem',
   ]);
   if (meteredPaths.has(url.pathname) && req.method === 'POST') {
     const gate = await checkAndConsumeSarvamQuota({ req, userId: authUser.id, weight: 1 });
@@ -1176,6 +1178,24 @@ export async function dispatchApi(req, res) {
   if (url.pathname === '/api/skydive/cdp/launch' && req.method === 'POST') {
     const body = await readJson(req).catch(() => ({}));
     sendJson(res, 200, launchDebugChrome(String(body.url || 'https://mail.google.com')));
+    return true;
+  }
+  if (url.pathname === '/api/skydive/tandem' && req.method === 'POST') {
+    const apiKey = getApiKey(req);
+    if (!apiKey) {
+      sendJson(res, 503, { error: 'SARVAM_API_KEY not configured', fallback: true });
+      return true;
+    }
+    try {
+      const body = await readJson(req);
+      await handleTandemStream({ req, res, apiKey, body });
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(res, 502, { error: err instanceof Error ? err.message : 'Tandem SSE failed' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
     return true;
   }
   if (url.pathname === '/api/skydive/hybrid-step' && req.method === 'POST') {
