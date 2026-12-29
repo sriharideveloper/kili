@@ -76,8 +76,42 @@ const ALLOWED_ACTIONS = new Set([
 ]);
 const COORD_ACTIONS = new Set(['click', 'double_click', 'right_click', 'move']);
 const _recentGoals = new Map();
+const _recentNoOpSigs = new Map();
 let _persistedStitchNotes = [];
 let _persistedStitchTs = 0;
+
+function recordNoOpSig(sig) {
+  const now = Date.now();
+  _recentNoOpSigs.set(sig, now);
+  if (_recentNoOpSigs.size > 60) {
+    for (const [k, ts] of _recentNoOpSigs) {
+      if (now - ts > 45000) _recentNoOpSigs.delete(k);
+    }
+  }
+}
+
+function getActiveNoOpSigs(windowMs = 20000) {
+  const now = Date.now();
+  const out = [];
+  for (const [k, ts] of _recentNoOpSigs) {
+    if (now - ts < windowMs) out.push(k);
+  }
+  return out;
+}
+
+function computeThumbDiffPct(b64A, b64B) {
+  if (!b64A || !b64B) return null;
+  const a = Buffer.from(b64A, 'base64');
+  const b = Buffer.from(b64B, 'base64');
+  if (a.length < 3 || a.length !== b.length) return null;
+  const pixels = Math.floor(a.length / 3);
+  let changed = 0;
+  for (let i = 0; i < pixels * 3; i += 3) {
+    const delta = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+    if (delta >= 18) changed++;
+  }
+  return Math.round((changed / pixels) * 1000) / 10;
+}
 
 function getSharedStitchNotes() {
   if (Date.now() - _persistedStitchTs > 5 * 60 * 1000) {
@@ -616,11 +650,12 @@ async function findTextOnScreen(label) {
     if (!t) continue;
     let score = 0;
     if (t === q || t === rawQ) score = 100;
-    else if (t.includes(q)) score = 78 - Math.min(20, Math.abs(t.length - q.length));
-    else if (q.includes(t) && t.length >= 3) score = 55;
-    else {
+    // Never allow 1-char punctuation (like "+") to substring-match unrelated text!
+    else if (q.length >= 2 && t.includes(q)) score = 78 - Math.min(20, Math.abs(t.length - q.length));
+    else if (q.length >= 3 && t.length >= 3 && q.includes(t)) score = 55;
+    else if (q.length >= 3) {
       const sim = Math.max(diceSim(t, q), ...t.split(/\s+/).map((w) => diceSim(w, q)));
-      if (sim >= 0.48) score = Math.round(sim * 70);
+      if (sim >= 0.5) score = Math.round(sim * 70);
     }
     if (score > bestScore) {
       bestScore = score;
@@ -831,7 +866,10 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       '- open_url / search_web: Navigate directly in Chrome or open Google Search.',
       '- cdp_click / cdp_type / cdp_navigate / cdp_switch_tab: Exact DOM automation & tab switching when Chrome Debug is live.',
       '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction. Coordinates MUST be normalized 0..1000 (x: 0=left, 500=center, 1000=right; y: 0=top, 500=middle, 1000=bottom) — NOT image pixels!',
-      '- BATCH input flows in ONE step when obvious: e.g., [click_text("Search..."), wait(200), type("biryani", pressEnter:true)] instead of stopping after clicking the box!',
+      '- For icon-only buttons (+, GIF, camera, close X), prefer keyboard shortcuts (e.g. Ctrl+M, Escape, Ctrl+W) or exact visible coords — NEVER pass 1-char symbols like "+" to click_text!',
+      '- After open_url, ALWAYS wait for the page to load and click the specific input box before typing (never type blindly into a freshly opened URL).',
+      '- Only call cdp_switch_tab / cdp_click / cdp_type when CHROME CDP elements or CHROME TABS are actually listed in context.',
+      '- BATCH input flows in ONE step when obvious: e.g., [click_text("Search..."), wait(200), type("query", pressEnter:true)] instead of stopping after clicking the box!',
       '- write_file: Create real files (.html, .csv which opens in Excel, .md, .py) in agent_workspace/.',
       '- draft_email / draw_in_paint / remember / open_ide: General productivity helpers.',
       'ALWAYS make a crisp plan in "subgoals" on step 1 for multi-step jobs, and explain in "spoken" what you are clicking now and what comes next (e.g., "Clicking File, next Save As").',
@@ -862,6 +900,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       if (aborted) break;
 
       const preDhash = cap?.dHash || '';
+      const preThumbRgb = cap?.thumbRgbB64 || '';
       const preFallbackHash = fallbackHash(cap?.imageBase64);
       const preTitle = uiTree.title || cap?.windowTitle || '';
       const preCdpUrl = cdpDom.url || '';
@@ -888,11 +927,13 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         ? 'RECOVERY DIAGNOSIS: The previous action did not change the screen or errored. Diagnose WHY (wrong focus, popup blocking, scrolled off-screen, still loading, or better solved directly via write_file / draft_email / search_web / open_url) and choose a DIFFERENT strategy!'
         : '';
 
+      const recentNoOps = getActiveNoOpSigs(20000);
       const userPrompt = [
         `USER REQUEST: ${goal}`,
         questionHint ? 'HINT: This looks like a screen question/analysis — prefer intent:"answer" with zero mouse actions.' : '',
         `SAFETY POLICY: ${policy}`,
         recoveryNote,
+        recentNoOps.length ? `RECENT NO-OP ACTIONS (had zero screen effect — DO NOT REPEAT!): ${recentNoOps.join(', ')}` : '',
         memory.facts?.length ? `SAVED PREFERENCES/FACTS: ${memory.facts.slice(-8).join('; ')}` : '',
         stitchNotes.length ? `STITCH NOTES (from earlier steps in this run):\n${stitchNotes.slice(-4).join('\n')}` : '',
         memTurns.length ? `RECENT MEMORY:\n${memTurns.join('\n')}` : '',
@@ -1063,7 +1104,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
           return;
         }
         const sig = actionSig(act);
-        if (executedSigs.has(sig)) {
+        if (executedSigs.has(sig) || (_recentNoOpSigs.has(sig) && Date.now() - _recentNoOpSigs.get(sig) < 15000)) {
           droppedReasons.push('duplicate');
           continue;
         }
@@ -1207,26 +1248,34 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       ]);
       const postTitle = postCap?.windowTitle || '';
       const dhashDiff = preDhash && postCap?.dHash ? hexHamming(preDhash, postCap.dHash) : null;
+      const thumbDiffPct = computeThumbDiffPct(preThumbRgb, postCap?.thumbRgbB64);
       const titleChanged = Boolean(preTitle && postTitle && preTitle !== postTitle);
       const urlChanged = Boolean(hasCdp && preCdpUrl && postCdp.url && postCdp.url !== preCdpUrl);
-      const fallbackChanged = !dhashDiff && preFallbackHash && postCap?.imageBase64 ? preFallbackHash !== fallbackHash(postCap.imageBase64) : false;
+      const fallbackChanged = !dhashDiff && thumbDiffPct === null && preFallbackHash && postCap?.imageBase64 ? preFallbackHash !== fallbackHash(postCap.imageBase64) : false;
       const screenChanged = Boolean(
         titleChanged ||
         urlChanged ||
+        (thumbDiffPct !== null && thumbDiffPct >= 1.2) ||
         (dhashDiff !== null ? dhashDiff >= 3 : fallbackChanged || !postCap?.ok),
       );
+
+      // Remember dead/no-op actions across turns so follow-up commands never hammer the same dead spot!
+      if (!screenChanged && safeActions.length > 0) {
+        for (const a of safeActions) recordNoOpSig(actionSig(a));
+      }
 
       sseWrite(res, 'verify', {
         step,
         changed: screenChanged,
         dhashBits: dhashDiff ?? undefined,
+        diffPct: thumbDiffPct ?? undefined,
         titleChanged,
         urlChanged,
         execMs,
         totalStepMs: Date.now() - stepT0,
       });
 
-      const note = `${chosenPlan.model}: ${execResults.map((x) => `${x.action}=${x.ok ? 'ok' : 'err'}`).join(', ')} (changed=${screenChanged}, bits=${dhashDiff ?? '?'})`;
+      const note = `${chosenPlan.model}: ${execResults.map((x) => `${x.action}=${x.ok ? 'ok' : 'err'}`).join(', ')} (changed=${screenChanged}, bits=${dhashDiff ?? '?'}, diff=${thumbDiffPct ?? '?'}%)`;
       stepNotes.push(note);
       try {
         appendTurn('assistant', `[Tandem S${step}] ${String(parsed.thought || '').slice(0, 110)} -> ${note}`);

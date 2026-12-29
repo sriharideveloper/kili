@@ -31,6 +31,7 @@ except Exception:
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 _LAST_HASH = ""
+_LAST_THUMB: bytes = b""
 _OCR_TEMP_IDX = 0
 _OCR_TEMP_DIR = tempfile.gettempdir()
 
@@ -294,9 +295,9 @@ def handle_capture(cmd: dict) -> dict:
     img = fast_bitblt_grab()
     orig_w, orig_h = img.size
 
-    # Tiny 32x18 thumbnail hash + 8x8 perceptual dHash (resolution & quality independent!)
-    tiny = img.resize((32, 18)).tobytes()
-    curr_hash = hashlib.md5(tiny).hexdigest()
+    # Tiny 32x18 RGB thumbnail for BOTH fast hash AND resolution-independent local pixel-diff %!
+    tiny_rgb = img.resize((32, 18)).tobytes()
+    curr_hash = hashlib.md5(tiny_rgb).hexdigest()
     g = img.resize((9, 8)).convert("L")
     px = list(g.getdata())
     bits = 0
@@ -314,6 +315,7 @@ def handle_capture(cmd: dict) -> dict:
             "unchanged": True,
             "thumbHash": curr_hash,
             "dHash": dhash,
+            "thumbRgbB64": base64.b64encode(tiny_rgb).decode("ascii"),
             "screenWidth": orig_w,
             "screenHeight": orig_h,
             "windowTitle": fg_title,
@@ -345,6 +347,7 @@ def handle_capture(cmd: dict) -> dict:
         "unchanged": False,
         "thumbHash": curr_hash,
         "dHash": dhash,
+        "thumbRgbB64": base64.b64encode(tiny_rgb).decode("ascii"),
         "imageBase64": base64.b64encode(buf.getvalue()).decode("ascii"),
         "mimeType": "image/jpeg",
         "width": img_out.size[0],
