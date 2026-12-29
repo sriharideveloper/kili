@@ -169,7 +169,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
         credentials: 'include',
         headers: authHdrs(),
         signal: ctrl.signal,
-        body: JSON.stringify({ goal: cleanGoal, policy, maxSteps: 5 }),
+        body: JSON.stringify({ goal: cleanGoal, policy, maxSteps: 8 }),
       });
 
       if (!res.ok || !res.body) {
@@ -268,6 +268,12 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             };
             setArtifacts((prev) => [...prev.slice(-5), item]);
             pushLog(`artifact ${item.kind} · ${item.label}`);
+          } else if (evName === 'cursor_plan') {
+            const label = String(payload.label || payload.action || 'target');
+            const next = String(payload.next || '');
+            const line = next ? `Going to: ${label} · Next: ${next}` : `Going to: ${label}`;
+            setStatus(line);
+            pushLog(`cursor → ${label} (${payload.x},${payload.y})${next ? ` · next: ${next}` : ''}`);
           } else if (evName === 'exec') {
             const action = String(payload.action || '');
             const ok = Boolean(payload.ok);

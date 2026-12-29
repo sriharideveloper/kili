@@ -32,6 +32,8 @@ import {
   listWindows,
   pushDesktopOverlay,
   runDesktopAction,
+  runScreenOcr,
+  windowAction,
 } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { suggestAppsForGoal } from './osCatalog.mjs';
@@ -57,6 +59,10 @@ const ALLOWED_ACTIONS = new Set([
   'scroll',
   'open_app',
   'focus_window',
+  'window_action',
+  'click_text',
+  'read_screen',
+  'save_note',
   'open_url',
   'open_ide',
   'search_web',
@@ -179,6 +185,7 @@ function isDangerousAction(act) {
     const keys = Array.isArray(act.keys) ? act.keys.join('+').toLowerCase() : String(act.keys || '').toLowerCase();
     if (/alt\+f4|win\+r|win\+l|ctrl\+alt\+del|ctrl\+shift\+esc|ctrl\+w/.test(keys)) return true;
   }
+  if (a === 'window_action' && String(act.op || '').toLowerCase() === 'close') return true;
   if (a === 'type' && act.pressEnter && /\b(delete|drop table|rm -rf|format |shutdown|pay|confirm order|send money)\b/i.test(String(act.text || ''))) {
     return true;
   }
@@ -234,6 +241,29 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
     const target = String(raw.target || raw.title || raw.app || raw.label || '').trim().slice(0, 80);
     if (!target) return { ok: false, reason: 'missing_window' };
     return { ok: true, action: { action, target } };
+  }
+
+  if (action === 'window_action') {
+    const op = String(raw.op || raw.operation || '').toLowerCase().trim();
+    if (!['minimize', 'maximize', 'restore', 'close'].includes(op)) return { ok: false, reason: 'invalid_op' };
+    return { ok: true, action: { action, op, target: String(raw.target || raw.title || raw.app || '').trim().slice(0, 80) } };
+  }
+
+  if (action === 'click_text') {
+    const label = String(raw.label || raw.text || raw.target || '').trim().slice(0, 80);
+    if (!label) return { ok: false, reason: 'missing_label' };
+    const clickType = ['click', 'double_click', 'right_click'].includes(raw.clickType) ? raw.clickType : 'click';
+    return { ok: true, action: { action, label, clickType } };
+  }
+
+  if (action === 'read_screen') {
+    return { ok: true, action: { action } };
+  }
+
+  if (action === 'save_note') {
+    const text = String(raw.text || raw.content || '').trim().slice(0, 1200);
+    if (!text) return { ok: false, reason: 'missing_note' };
+    return { ok: true, action: { action, text } };
   }
 
   if (action === 'open_ide') {
@@ -512,13 +542,64 @@ async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBas
   }
 }
 
-async function execAction(act) {
+async function findTextOnScreen(label) {
+  const cap = await captureDesktop({ maxWidth: 1280, quality: 70, saveForOcr: true });
+  if (!cap?.ok || !cap.ocrPath) return { ok: false, error: 'OCR capture failed' };
+  const ocr = await runScreenOcr({ path: cap.ocrPath, sw: cap.screenWidth || 1920, sh: cap.screenHeight || 1080 });
+  if (!ocr?.ok || !Array.isArray(ocr.elements) || !ocr.elements.length) {
+    return { ok: false, error: 'No readable text on screen' };
+  }
+  const q = String(label || '').toLowerCase().trim();
+  let best = null;
+  let bestScore = 0;
+  for (const el of ocr.elements) {
+    const t = String(el.t || '').toLowerCase().trim();
+    if (!t) continue;
+    let score = 0;
+    if (t === q) score = 100;
+    else if (t.includes(q)) score = 70 - Math.min(25, Math.abs(t.length - q.length));
+    else if (q.includes(t) && t.length >= 3) score = 45;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  if (!best) return { ok: false, error: `Text "${label}" not found on screen` };
+  return { ok: true, x: best.x, y: best.y, matched: best.t };
+}
+
+async function execAction(act, ctx = {}) {
   const t = String(act?.action || '').toLowerCase();
   if (t === 'cdp_click' || t === 'cdp_type' || t === 'cdp_navigate') return { result: await runCdpAction(act), artifact: null };
   if (t === 'open_app') return { result: await executeOpenApp(String(act.app || act.target || '')), artifact: null };
   if (t === 'focus_window') {
     const r = await focusWindow(String(act.target || act.title || act.app || ''));
     return { result: { ...r, summary: r.ok ? `Focused ${r.title}` : r.error }, artifact: null };
+  }
+  if (t === 'window_action') {
+    const r = await windowAction(act.target || '', act.op);
+    return { result: { ...r, summary: r.ok ? `${act.op}: ${r.title}` : r.error }, artifact: null };
+  }
+  if (t === 'click_text') {
+    const found = await findTextOnScreen(act.label);
+    if (!found.ok) return { result: found, artifact: null };
+    if (ctx.announce) ctx.announce({ action: act.clickType || 'click', label: found.matched, x: found.x, y: found.y });
+    await new Promise((r) => setTimeout(r, 220));
+    const clickRes = await runDesktopAction({ action: act.clickType || 'click', x: found.x, y: found.y });
+    return { result: { ...clickRes, summary: `Clicked "${found.matched}" at (${found.x},${found.y})` }, artifact: null };
+  }
+  if (t === 'read_screen') {
+    const cap = await captureDesktop({ maxWidth: 1280, quality: 70, saveForOcr: true });
+    if (!cap?.ok || !cap.ocrPath) return { result: { ok: false, error: 'OCR capture failed' }, artifact: null };
+    const ocr = await runScreenOcr({ path: cap.ocrPath, sw: cap.screenWidth || 1920, sh: cap.screenHeight || 1080 });
+    const lines = (ocr?.elements || []).map((e) => String(e.t || '')).filter(Boolean).slice(0, 40);
+    const joined = lines.join(' | ').slice(0, 900);
+    if (ctx.addNote && joined) ctx.addNote(`OCR(${cap.windowTitle || 'screen'}): ${joined}`);
+    return { result: { ok: true, summary: `Read ${lines.length} text lines` }, artifact: null };
+  }
+  if (t === 'save_note') {
+    if (ctx.addNote) ctx.addNote(act.text);
+    return { result: { ok: true, summary: `Stitched note (${act.text.length} chars)` }, artifact: null };
   }
   if (t === 'open_url') return { result: await executeOpenUrl(String(act.url || ''), act.browser || 'chrome'), artifact: null };
   if (t === 'open_ide') return { result: await executeOpenInIde({ filename: act.filename, ide: act.ide }), artifact: null };
@@ -559,6 +640,10 @@ function actionSig(act) {
   if (COORD_ACTIONS.has(a)) return `${a}(${Math.round(Number(act.x) / 12) * 12},${Math.round(Number(act.y) / 12) * 12})`;
   if (a === 'open_app') return `open_app:${String(act.app || '').toLowerCase()}`;
   if (a === 'focus_window') return `focus:${String(act.target || '').toLowerCase()}`;
+  if (a === 'window_action') return `win_${act.op}:${String(act.target || 'active').toLowerCase()}`;
+  if (a === 'click_text') return `${act.clickType || 'click'}_text:${String(act.label || '').toLowerCase()}`;
+  if (a === 'read_screen') return `read_screen`;
+  if (a === 'save_note') return `note:${String(act.text || '').slice(0, 20)}`;
   if (a === 'open_url' || a === 'cdp_navigate') return `${a}:${String(act.url || '').toLowerCase()}`;
   if (a === 'search_web') return `search:${String(act.query || '').toLowerCase().slice(0, 30)}`;
   if (a === 'write_file') return `file:${String(act.filename || '').toLowerCase()}`;
@@ -625,7 +710,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
 
     const goal = String(body.goal || '').trim().slice(0, 700);
     const policy = ['guide', 'ask', 'act'].includes(body.policy) ? body.policy : 'act';
-    const maxSteps = Math.max(1, Math.min(8, Number(body.maxSteps) || 5));
+    const maxSteps = Math.max(1, Math.min(10, Number(body.maxSteps) || 8));
 
     const skipReason = isAmbientNoiseOrDup(goal);
     if (skipReason) {
@@ -661,6 +746,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
     const questionHint = isPureQuestionGoal(goal);
     const executedSigs = new Set();
     const stepNotes = [];
+    const stitchNotes = [];
     let missionSteps = [];
     let stuckEscalated = false;
     let deepEscalated = false;
@@ -668,18 +754,22 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
     const systemPrompt = [
       'You are kili — a general-purpose Windows desktop & web AI agent.',
       'Navigate ANY open window, installed app, or web page using these universal primitives:',
-      '- focus_window: Bring ANY already-open window from OPEN WINDOWS to the front before typing or clicking in it.',
+      '- click_text: EXACT OCR-grounded click/double_click/right_click on ANY visible button, menu, tab, or link text on screen! ALWAYS prefer click_text over guessing raw pixels!',
+      '- read_screen / save_note: Read visible text from the current window and store it in STITCH NOTES so you can switch to another app (Excel/Word/Notepad/Gmail) and stitch it there!',
+      '- focus_window: Bring ANY already-open window from OPEN WINDOWS to the front before typing/clicking in it.',
+      '- window_action: minimize / maximize / restore / close any non-kili window.',
       '- open_app: Launch ANY installed app on the PC (auto-discovers Start Menu shortcuts). Raw shells (cmd/PowerShell) are blocked.',
       '- open_url / search_web: Navigate directly in Chrome or open Google Search.',
       '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are present.',
-      '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction on visible targets (exact normalized coords 2..998; omit x/y if unsure).',
+      '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction on visible targets (exact normalized coords 2..998).',
       '- write_file: Create real files (.html, .csv which opens in Excel, .md, .py) in agent_workspace/.',
       '- draft_email / draw_in_paint / remember / open_ide: General productivity helpers.',
+      'ALWAYS make a crisp plan in "subgoals" on step 1 for multi-step jobs, and explain in "spoken" what you are clicking now and what comes next (e.g., "Clicking File, next Save As").',
       'Set "intent":"answer" for questions, jokes, explanations, or screen checks — answer warmly & directly in the EXACT SAME language the user spoke, with actions:[].',
       'If a screen is visually dense or you need deeper spatial reasoning before acting, set "need_deep":true and actions:[].',
       'NEVER target kili itself (localhost:4173 / 127.0.0.1:4173). NEVER repeat ALREADY TRIED actions. Once the request is satisfied, set done:true.',
       'Return ONLY raw JSON:',
-      '{"intent":"answer|create|automate","need_deep":false,"thought":"brief factual line","spoken":"short natural reply in user language","answer":"full reply in user language when intent=answer","subgoals":[],"done":false,"risk":"safe|confirm","cursor":{"label":""},"actions":[{"action":"focus_window|open_app|open_url|search_web|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|write_file|draft_email|draw_in_paint|remember|open_ide|wait","target":"","app":"","url":"","query":"","selector":"","label":"","text":"","filename":"","content":"","pythonScript":"","to":"","subject":"","body":"","fact":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
+      '{"intent":"answer|create|automate","need_deep":false,"thought":"what I see & plan next","spoken":"short live update: clicking X, next Y (in user language)","answer":"full reply in user language when intent=answer","subgoals":[],"done":false,"risk":"safe|confirm","cursor":{"label":""},"actions":[{"action":"click_text|read_screen|save_note|focus_window|window_action|open_app|open_url|search_web|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|write_file|draft_email|draw_in_paint|remember|open_ide|wait","op":"","clickType":"click","target":"","app":"","url":"","query":"","selector":"","label":"","text":"","filename":"","content":"","pythonScript":"","to":"","subject":"","body":"","fact":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
     ].join('\n');
 
     for (let step = 1; step <= maxSteps && !aborted; step++) {
@@ -729,6 +819,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         `SAFETY POLICY: ${policy}`,
         recoveryNote,
         memory.facts?.length ? `SAVED PREFERENCES/FACTS: ${memory.facts.slice(-8).join('; ')}` : '',
+        stitchNotes.length ? `STITCH NOTES (from earlier steps in this run):\n${stitchNotes.slice(-4).join('\n')}` : '',
         memTurns.length ? `RECENT MEMORY:\n${memTurns.join('\n')}` : '',
         stepNotes.length ? `ALREADY TRIED:\n${stepNotes.map((n, i) => `${i + 1}. ${n}`).join('\n')}` : '',
         `ACTIVE WINDOW: "${preTitle || 'unknown'}"`,
@@ -949,7 +1040,29 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         if (act.action === 'write_file' || act.action === 'remember' || act.action === 'draw_in_paint') {
           createdArtifact = true;
         }
-        const { result: r, artifact } = await execAction(act).catch((e) => ({
+        const nextAct = safeActions[safeActions.indexOf(act) + 1];
+        const nextHint = nextAct ? actionSig(nextAct) : (missionSteps[Math.min(step, missionSteps.length - 1)] || '');
+        const announce = (info) => {
+          sseWrite(res, 'cursor_plan', { step, ...info, next: String(nextHint).slice(0, 48) });
+          pushDesktopOverlay({
+            cursor: { x: info.x, y: info.y, label: `${info.label}${nextHint ? ` → ${String(nextHint).slice(0, 18)}` : ''}`.slice(0, 40) },
+            overlays: [{ type: 'ripple', x: info.x, y: info.y, color: '#157a41', label: String(info.label || '').slice(0, 28) }],
+            statusText: String(parsed.spoken || `${info.action} ${info.label}`).slice(0, 64),
+            active: true,
+            ttlSeconds: 3,
+          });
+        };
+        if (COORD_ACTIONS.has(act.action)) {
+          announce({ action: act.action, label: String(parsed.cursor?.label || act.action), x: act.x, y: act.y });
+          await new Promise((r) => setTimeout(r, 180));
+        }
+        const { result: r, artifact } = await execAction(act, {
+          announce,
+          addNote: (txt) => {
+            stitchNotes.push(String(txt).slice(0, 900));
+            if (stitchNotes.length > 6) stitchNotes.shift();
+          },
+        }).catch((e) => ({
           result: { ok: false, error: e instanceof Error ? e.message : 'exec error' },
           artifact: null,
         }));

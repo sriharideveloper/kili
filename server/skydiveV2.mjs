@@ -11,7 +11,7 @@
  */
 import { executeDrawInPaint, executeOpenApp, executeOpenUrl, executeSearchWeb, executeWriteCode } from './agentActions.mjs';
 import { getCdpDomMap, probeCdp, runCdpAction } from './cdpDriver.mjs';
-import { captureDesktop, focusWindow, getUiTree, listWindows, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
+import { captureDesktop, focusWindow, getUiTree, listWindows, pushDesktopOverlay, runDesktopAction, runScreenOcr, windowAction } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext } from './memoryStore.mjs';
 import { suggestAppsForGoal } from './osCatalog.mjs';
 import { recordAudit } from './safetyNet.mjs';
@@ -101,6 +101,27 @@ async function executeSingleAction(act) {
   if (type === 'focus_window') {
     const r = await focusWindow(String(act.target || act.title || act.app || ''));
     return { ...r, summary: r.ok ? `Focused ${r.title}` : r.error };
+  }
+  if (type === 'window_action') {
+    const r = await windowAction(String(act.target || act.title || ''), String(act.op || 'minimize'));
+    return { ...r, summary: r.ok ? `${act.op}: ${r.title}` : r.error };
+  }
+  if (type === 'click_text') {
+    const cap = await captureDesktop({ maxWidth: 1280, quality: 70, saveForOcr: true });
+    if (!cap?.ok || !cap.ocrPath) return { ok: false, error: 'OCR capture failed' };
+    const ocr = await runScreenOcr({ path: cap.ocrPath, sw: cap.screenWidth || 1920, sh: cap.screenHeight || 1080 });
+    const q = String(act.label || act.text || '').toLowerCase().trim();
+    const hit = (ocr?.elements || []).find((e) => String(e.t || '').toLowerCase().includes(q));
+    if (!hit) return { ok: false, error: `Text "${q}" not found` };
+    pushDesktopOverlay({
+      cursor: { x: hit.x, y: hit.y, label: hit.t },
+      overlays: [{ type: 'ripple', x: hit.x, y: hit.y, color: '#157a41', label: hit.t }],
+      statusText: `Clicking ${hit.t}`,
+      active: true,
+      ttlSeconds: 3,
+    });
+    await new Promise((r) => setTimeout(r, 180));
+    return runDesktopAction({ action: act.clickType || 'click', x: hit.x, y: hit.y });
   }
   if (type === 'open_url') {
     return executeOpenUrl(String(act.url || ''), act.browser || 'chrome');
@@ -217,7 +238,9 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const systemPrompt = [
     'You are kili — a general-purpose Windows desktop & web AI agent.',
     'Navigate ANY open window, installed app, or web page using these universal primitives:',
+    '- click_text: EXACT OCR click/double_click/right_click on ANY visible button, tab, or menu text on screen! Prefer over guessing raw pixels.',
     '- focus_window: Bring ANY already-open window from OPEN WINDOWS to the front before typing/clicking inside it.',
+    '- window_action: minimize / maximize / restore / close any non-kili window.',
     '- open_app: Launch ANY installed app on the PC (auto-discovers Start Menu shortcuts). Raw shells (cmd/PowerShell) are blocked.',
     '- open_url / search_web: Navigate directly in Chrome or Google Search.',
     '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are present.',
@@ -228,7 +251,7 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     'Set "need_deep":true if you need a stronger model for dense spatial reasoning.',
     'NEVER target kili itself (localhost:4173). After launching/creating/searching satisfies the request, set done:true immediately.',
     'Return ONLY raw JSON:',
-    '{"need_deep":false,"thought":"1 short factual line","spoken":"Direct crisp voice reply in user language","done":false,"risk":"safe|confirm","cursor":null,"actions":[{"action":"focus_window|open_app|open_url|search_web|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|write_file|draw_in_paint|wait","target":"","app":"","url":"","query":"","selector":"","label":"","text":"","filename":"","content":"","pythonScript":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
+    '{"need_deep":false,"thought":"1 short factual line","spoken":"Direct crisp voice reply in user language (state what you click & next)","done":false,"risk":"safe|confirm","cursor":null,"actions":[{"action":"click_text|focus_window|window_action|open_app|open_url|search_web|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|write_file|draw_in_paint|wait","op":"","clickType":"click","target":"","app":"","url":"","query":"","selector":"","label":"","text":"","filename":"","content":"","pythonScript":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
   ].join('\n');
 
   const memTurns = (memory.recentTurns || []).slice(-8).map((t) => `${t.role === 'user' ? 'User' : 'kili'}: ${String(t.text || '').slice(0, 140)}`);

@@ -227,6 +227,13 @@ export async function focusWindow(query) {
   return sendHelper({ cmd: 'focus_window', query: String(query || '').slice(0, 80) }, 2500);
 }
 
+export async function windowAction(query, op) {
+  return sendHelper(
+    { cmd: 'window_action', query: String(query || '').slice(0, 80), op: String(op || '').toLowerCase() },
+    2500,
+  );
+}
+
 export async function runDesktopAction(actionPayload) {
   return sendHelper(actionPayload, 8000);
 }

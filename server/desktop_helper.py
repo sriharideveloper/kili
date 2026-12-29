@@ -648,6 +648,67 @@ def handle_focus_window(cmd: dict) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+def handle_window_action(cmd: dict) -> dict:
+    """Performs minimize / maximize / restore / close on any matching non-kili window."""
+    query = str(cmd.get("query", "")).strip().lower()
+    op = str(cmd.get("op", "")).strip().lower()
+    if op not in ("minimize", "maximize", "restore", "close"):
+        return {"ok": False, "error": f"Unsupported window op: {op}"}
+    if not query:
+        hwnd = user32.GetForegroundWindow()
+        length = user32.GetWindowTextLengthW(hwnd) if hwnd else 0
+        buf = ctypes.create_unicode_buffer(max(1, min(length + 1, 140)))
+        if hwnd and length > 0:
+            user32.GetWindowTextW(hwnd, buf, len(buf))
+        title = buf.value.strip()
+        low = title.lower()
+        if not hwnd or "localhost:4173" in low or "127.0.0.1:4173" in low or "localhost:5173" in low:
+            return {"ok": False, "error": "Refused to modify kili window or no active window"}
+        target_hwnd, target_title = hwnd, title
+    else:
+        target_hwnd = None
+        target_title = ""
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd, _lparam):
+            nonlocal target_hwnd, target_title
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(min(length + 1, 140))
+            user32.GetWindowTextW(hwnd, buf, len(buf))
+            title = buf.value.strip()
+            low = title.lower()
+            if "localhost:4173" in low or "127.0.0.1:4173" in low or "localhost:5173" in low:
+                return True
+            if query in low:
+                target_hwnd = hwnd
+                target_title = title
+                return False
+            return True
+
+        try:
+            user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        except Exception:
+            pass
+    if not target_hwnd:
+        return {"ok": False, "error": f"No open window matching '{query}'"}
+    try:
+        if op == "minimize":
+            user32.ShowWindow(target_hwnd, 6)  # SW_MINIMIZE
+        elif op == "maximize":
+            user32.ShowWindow(target_hwnd, 3)  # SW_MAXIMIZE
+        elif op == "restore":
+            user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+        elif op == "close":
+            user32.PostMessageW(target_hwnd, 0x0010, 0, 0)  # WM_CLOSE (graceful)
+        return {"ok": True, "op": op, "title": target_title[:80]}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def main() -> None:
     for line in sys.stdin:
         line = line.strip()
@@ -667,6 +728,8 @@ def main() -> None:
                 res = handle_list_windows(cmd)
             elif cmd.get("cmd") == "focus_window":
                 res = handle_focus_window(cmd)
+            elif cmd.get("cmd") == "window_action":
+                res = handle_window_action(cmd)
             elif cmd.get("cmd") == "ping":
                 sw, sh = get_screen_size()
                 res = {"ok": True, "screenWidth": sw, "screenHeight": sh}
