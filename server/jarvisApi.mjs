@@ -391,7 +391,7 @@ export async function handleJarvisRequest({ apiKey, body }) {
   let pendingShellApproval = null;
   let totalReasoningTokens = 0;
   let usedModel = chosenModel;
-  const MAX_TURNS = 6;
+  const MAX_TURNS = 10;
 
   try {
     for (let turn = 0; turn < MAX_TURNS; turn++) {
@@ -444,7 +444,7 @@ export async function handleJarvisRequest({ apiKey, body }) {
         continue;
       }
 
-      if (parsed.type === 'tool' && parsed.tool && turn < MAX_TURNS - 1) {
+      if (parsed.type === 'tool' && parsed.tool) {
         const toolName = String(parsed.tool);
         const args = parsed.args && typeof parsed.args === 'object' ? parsed.args : {};
         let toolOutput;
@@ -513,6 +513,19 @@ export async function handleJarvisRequest({ apiKey, body }) {
         });
 
         messages.push({ role: 'assistant', content: JSON.stringify(parsed) });
+        if (turn === MAX_TURNS - 1) {
+          // NEVER silently drop the last tool call or fake "Done."! Summarize real executed steps honestly.
+          const summaryLines = toolTrace.slice(-5).map((t) => `- **${t.tool}**: ${t.summary || (t.ok ? 'ok' : 'failed')}`).join('\n');
+          const lastSummary = toolOutput.summary || (toolOutput.ok ? 'Completed last step.' : 'Last step failed.');
+          finalPlan = {
+            type: 'final',
+            mood: toolOutput.ok ? 'focused' : 'alert',
+            spoken: truncateAtSentenceOrWord(lastSummary, 220),
+            answer: `Ran ${toolTrace.length} steps (reached step cap before final wrap-up):\n\n${summaryLines}\n\nSay **continue** if you want me to finish the next step.`,
+            action: { kind: 'none' },
+          };
+          break;
+        }
         messages.push({
           role: 'user',
           content: `TOOL_RESULT (${toolName}): ${JSON.stringify(toolOutput).slice(0, 3400)}\nReason from this real result. Call another tool if needed, or return {"type":"final", ...}.`,
@@ -578,6 +591,10 @@ export async function handleJarvisRequest({ apiKey, body }) {
       rawSpoken = `Couldn't complete that: ${execResult.summary}`;
       fullAnswer = `**Action failed:** ${execResult.summary}\n\n${fullAnswer}`;
     }
+    // Honest fallback: NEVER print a bare fabricated "Done." when no answer was produced!
+    const honestFallback = toolTrace.length
+      ? `Completed ${toolTrace.length} step(s): ${toolTrace[toolTrace.length - 1].summary || 'finished.'}`
+      : 'Tell me what you need and I will run it.';
     const spoken = truncateAtSentenceOrWord(cleanText(rawSpoken), 260);
 
     // Persist turn into long-term server memory so neither reloads nor tab switches cause amnesia!
@@ -590,8 +607,8 @@ export async function handleJarvisRequest({ apiKey, body }) {
         ok: true,
         action: actionKind,
         mood: ['warm', 'excited', 'focused', 'alert'].includes(finalPlan.mood) ? finalPlan.mood : 'warm',
-        spoken: spoken || 'Done.',
-        answer: fullAnswer || spoken || 'Done.',
+        spoken: spoken || honestFallback,
+        answer: fullAnswer || spoken || honestFallback,
         note: actObj.note ? String(actObj.note).slice(0, 140) : undefined,
         anchor: actObj.anchor ? String(actObj.anchor).slice(0, 200) : undefined,
         desktopGoal: actObj.goal ? String(actObj.goal).slice(0, 400) : undefined,
