@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CoachGender } from '../data/coachProfiles';
 import type { JarvisMood } from '../services/jarvis';
+import { getSessionApiKey } from '../services/sarvam';
 import {
   captureNativeDesktop,
   compileRunPlaybook,
@@ -243,7 +244,70 @@ export function DesktopAgentView({
       try {
         for (let step = 0; step < maxSteps; step++) {
           if (ctrl.signal.aborted) break;
-          setStatusLabel(`Step ${step + 1}/${maxSteps} · scanning`);
+          setStatusLabel(`Step ${step + 1}/${maxSteps} · hybrid`);
+
+          // Fast path: route non-guide desktop tasks straight to Skydive v2 Hybrid (CDP + Win32 UI tree + batched glm5.3-flash)
+          if (skydiveMode !== 'guide' && desktopAvailable && !usingDisplayMedia) {
+            try {
+              const hyHdrs: Record<string, string> = { 'Content-Type': 'application/json' };
+              const userSk = getSessionApiKey();
+              if (userSk) hyHdrs['x-sarvam-key'] = userSk;
+              const hyRes = await fetch('/api/skydive/hybrid-step', {
+                method: 'POST',
+                credentials: 'include',
+                headers: hyHdrs,
+                signal: ctrl.signal,
+                body: JSON.stringify({
+                  goal: activeGoal,
+                  policy,
+                  history: history.map((h) => `${h.thought}: ${h.summary}`),
+                }),
+              });
+              const hy = (await hyRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                thought?: string;
+                spoken?: string;
+                done?: boolean;
+                needsApproval?: boolean;
+                execResults?: Array<{ action: string; ok: boolean; detail: string }>;
+                telemetry?: { totalMs: number; model: string; mode: string };
+                error?: string;
+              };
+              if (hyRes.ok && hy.ok) {
+                const summary =
+                  (hy.execResults || []).map((r) => `${r.action}: ${r.ok ? r.detail || 'ok' : r.detail || 'failed'}`).join(' · ') ||
+                  'No blind click taken';
+                setLastLatency(hy.telemetry?.totalMs ?? null);
+                setModelLabel(`${hy.telemetry?.mode || 'hybrid'} · ${hy.telemetry?.model || 'glm5.3-flash'}`);
+                setLogs((prev) => [
+                  ...prev,
+                  {
+                    id: `hy-${Date.now()}-${step}`,
+                    stepNum: step + 1,
+                    thought: hy.thought || 'Planned step',
+                    summary,
+                    latencyMs: hy.telemetry?.totalMs || 0,
+                    model: hy.telemetry?.model || 'glm5.3-flash',
+                  },
+                ]);
+                history.push({ thought: hy.thought || '', summary });
+                if (hy.spoken) onSpeak(hy.spoken);
+                const failed = (hy.execResults || []).some((r) => !r.ok);
+                if (hy.needsApproval) {
+                  setStatusLabel('Paused — confirm risky action');
+                  break;
+                }
+                if (hy.done || failed || !(hy.execResults || []).length) {
+                  setStatusLabel(hy.done ? 'Completed' : failed ? 'Stopped (step failed)' : 'Ready (connect Debug Chrome for web clicks)');
+                  if (hy.done) onAwardXp(30);
+                  break;
+                }
+                continue;
+              }
+            } catch {
+              // fall through cleanly only if hybrid endpoint fails
+            }
+          }
 
           const browserImage = usingDisplayMedia ? captureFromDisplayMedia() : undefined;
           const res = await executeSkydiveStep({
@@ -391,6 +455,7 @@ export function DesktopAgentView({
       modelSpeed,
       maxSteps,
       usingDisplayMedia,
+      desktopAvailable,
       captureFromDisplayMedia,
       mouseSpeed,
       showOverlay,

@@ -113,19 +113,22 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const attachVision = !hasRichSemantic && Boolean(cap?.ok && cap?.imageBase64);
 
   const systemPrompt = [
-    'You are kili Skydive v2 — a blazing-fast, OpenAI-Skydive-caliber hybrid computer-use agent.',
-    'Prefer EXACT semantic actions FIRST: cdp_click / cdp_type / cdp_navigate (for Chrome DOM), then open_app / open_url, then Win32 click(x,y in 0-1000) / type / hotkey.',
-    'Batch 1 to 5 crisp sequential steps in ONE response so tasks execute at the speed of thought!',
-    'NEVER target kili itself (localhost:4173). If the goal is finished, return done:true and actions:[].',
+    'You are kili Skydive v2 — a calm, surgical, high-precision computer-use agent.',
+    'STRICT PRIORITY ORDER:',
+    '1. If Chrome CDP DOM elements are listed, use EXACT cdp_click / cdp_type / cdp_navigate with those selectors/labels.',
+    '2. For launching websites or apps ("open gmail", "open vs code", "open paint"), ALWAYS use open_url or open_app — NEVER click taskbar pixels!',
+    '3. For native Windows controls listed in WIN32 CONTROLS, use click(x,y) matching the exact listed control coordinate.',
+    '4. NEVER invent random click coordinates or click on blank/unlabelled areas! If you are unsure or the target is not visible, return done:true, actions:[], and explain clearly in thought/spoken what is needed (e.g. "Click Launch Debug Chrome so I can control Gmail directly").',
+    'NEVER target kili itself (localhost:4173).',
     'Return ONLY raw JSON:',
     '{',
-    '  "thought": "1 short crisp sentence",',
-    '  "spoken": "Short 5-12 word voice update",',
+    '  "thought": "1 short crisp factual sentence",',
+    '  "spoken": "Short 5-12 word natural voice update",',
     '  "done": false,',
     '  "risk": "safe | confirm",',
-    '  "cursor": {"x":500,"y":500,"label":"clicking Compose"},',
+    '  "cursor": null,',
     '  "actions": [',
-    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|wait", "selector":"", "label":"", "text":"", "url":"", "app":"", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
+    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|wait", "selector":"", "label":"", "text":"", "url":"", "app":"", "browser":"chrome", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
     '  ]',
     '}',
   ].join('\n');
@@ -170,14 +173,24 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   }
 
   const actions = Array.isArray(parsed.actions) ? parsed.actions.slice(0, 5) : [];
-  const hasDanger = actions.some(isDangerousAction) || parsed.risk === 'confirm';
-  const needsApproval = policy === 'ask' && actions.length > 0 && hasDanger;
+  // Hard anti-gibberish safety check: refuse ungrounded pixel clicks when neither CDP nor Win32 controls match!
+  const safeActions = actions.filter((act) => {
+    const a = String(act?.action || '').toLowerCase();
+    if (a === 'click' || a === 'double_click' || a === 'right_click') {
+      const hasX = Number.isFinite(Number(act.x)) && Number.isFinite(Number(act.y));
+      if (!hasX) return false;
+      if (!attachVision && (!uiTree.ok || uiTree.controls.length === 0)) return false;
+    }
+    return true;
+  });
+  const hasDanger = safeActions.some(isDangerousAction) || parsed.risk === 'confirm';
+  const needsApproval = policy === 'ask' && safeActions.length > 0 && hasDanger;
 
   // Show live invisible-to-capture overlay cursor/box
-  if (process.platform === 'win32' && parsed.cursor) {
+  if (process.platform === 'win32' && parsed.cursor && Number.isFinite(Number(parsed.cursor.x))) {
     pushDesktopOverlay({
       cursor: parsed.cursor,
-      overlays: [{ type: 'ripple', x: parsed.cursor.x || 500, y: parsed.cursor.y || 500, color: '#157a41', label: parsed.cursor.label || '' }],
+      overlays: [{ type: 'ripple', x: parsed.cursor.x, y: parsed.cursor.y, color: '#157a41', label: parsed.cursor.label || '' }],
       statusText: parsed.spoken || parsed.thought || 'Skydive',
       active: true,
       ttlSeconds: 4,
@@ -187,8 +200,8 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   // 3) Execute batched macro steps immediately when permitted
   const execResults = [];
   const tExec = Date.now();
-  if (!dryRun && !needsApproval && !parsed.done && actions.length > 0) {
-    for (const act of actions) {
+  if (!dryRun && !needsApproval && !parsed.done && safeActions.length > 0) {
+    for (const act of safeActions) {
       const r = await executeSingleAction(act).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : 'exec error' }));
       execResults.push({ action: act.action, ok: Boolean(r?.ok), detail: r?.text || r?.summary || r?.url || r?.error || '' });
       if (!r?.ok) break; // stop batch cleanly on first failure so next step re-plans!
@@ -215,7 +228,7 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
       done: Boolean(parsed.done),
       needsApproval,
       cursor: parsed.cursor || null,
-      actions,
+      actions: safeActions,
       execResults,
       cdpConnected: cdpDom.ok,
       cdpUrl: cdpDom.url || null,
@@ -229,7 +242,7 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
         totalMs,
         mode: hasRichSemantic ? (cdpDom.ok ? 'cdp+uia' : 'uia') : 'vision',
         model: planned.model,
-        batchSize: actions.length,
+        batchSize: safeActions.length,
       },
     },
   };
