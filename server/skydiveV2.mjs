@@ -42,10 +42,21 @@ function isDangerousAction(act) {
   return false;
 }
 
-async function callPlanner(apiKey, systemPrompt, userPrompt, imageBase64 = null) {
-  // Use gemma4 when we need direct vision (no CDP/UIA), or ultra-fast glm5.3-flash for semantic batching!
+async function callPlanner(apiKey, systemPrompt, userPrompt, imageBase64 = null, preferredModel = 'auto') {
+  // Real live-benchmarked Sarvam models on this key:
+  //  - gemma4: 240-467ms ultra-fast vision (0 reasoning tokens!)
+  //  - qwen38-27b: ~672-1132ms sharp GUI grounding + thinking vision
+  //  - deepseekv4.1-flash-1017-interactive: ~1584ms interactive multimodal reasoning!
+  //  - glm5.3-flash / glm5.3: fast text/DOM batching (no image support)
   const useVision = Boolean(imageBase64);
-  const model = useVision ? 'gemma4' : 'glm5.3-flash';
+  let model = 'glm5.3-flash';
+  if (useVision) {
+    if (preferredModel === 'fast') model = 'gemma4';
+    else if (preferredModel === 'deep') model = 'deepseekv4.1-flash-1017-interactive';
+    else model = 'qwen38-27b';
+  } else if (preferredModel === 'deep') {
+    model = 'glm5.3';
+  }
   const userContent = useVision
     ? [
         { type: 'text', text: userPrompt },
@@ -66,8 +77,8 @@ async function callPlanner(apiKey, systemPrompt, userPrompt, imageBase64 = null)
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
       ],
-      temperature: 0.15,
-      max_tokens: 900,
+      temperature: 0.1,
+      max_tokens: model.includes('deepseek') ? 1800 : 1100,
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -172,13 +183,18 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     .filter(Boolean)
     .join('\n\n');
 
-  // 2) Plan batched macro actions
+  // 2) Plan batched macro actions (uses qwen38-27b / deepseek-interactive / gemma4 for vision, glm5.3-flash for CDP)
+  const preferredModel = String(body.modelMode || 'auto');
   const tPlan = Date.now();
-  let planned = await callPlanner(apiKey, systemPrompt, userPrompt, attachVision ? cap.imageBase64 : null);
+  let planned = await callPlanner(apiKey, systemPrompt, userPrompt, attachVision ? cap.imageBase64 : null, preferredModel);
   let parsed = parseJson(planned.raw);
-  // Fallback once to glm5.3-flash if vision JSON failed
+  // Graceful fallback to ultra-fast gemma4 vision (467ms) if thinking VLM returned malformed/empty JSON
+  if (!parsed && attachVision && planned.model !== 'gemma4') {
+    planned = await callPlanner(apiKey, systemPrompt, userPrompt, cap.imageBase64, 'fast');
+    parsed = parseJson(planned.raw);
+  }
   if (!parsed && attachVision) {
-    planned = await callPlanner(apiKey, systemPrompt, userPrompt, null);
+    planned = await callPlanner(apiKey, systemPrompt, userPrompt, null, 'auto');
     parsed = parseJson(planned.raw);
   }
   const planMs = Date.now() - tPlan;
