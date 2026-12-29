@@ -215,6 +215,10 @@ export async function cropImageRegion({ imageBase64, x, y, w, h }) {
   return sendHelper({ cmd: 'crop', imageBase64, x, y, w, h }, 4000);
 }
 
+export async function getUiTree(limit = 32) {
+  return sendHelper({ cmd: 'ui_tree', limit }, 2500);
+}
+
 export async function runDesktopAction(actionPayload) {
   return sendHelper(actionPayload, 8000);
 }

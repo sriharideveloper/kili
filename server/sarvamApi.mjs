@@ -34,11 +34,13 @@ import {
 } from './skydiveEngine.mjs';
 import { getAuthUser, getTenantId, handleAuthRequest } from './auth.mjs';
 import { handleBusinessAnalyze } from './businessApi.mjs';
+import { launchDebugChrome } from './cdpDriver.mjs';
 import { buildCompanyTenantId, handleCompaniesRequest, resolveCompanyId } from './companies.mjs';
 import { getStorageMode, handleDbRequest } from './db.mjs';
 import { handleJarvisRequest } from './jarvisApi.mjs';
 import { handlePulseScan } from './pulseApi.mjs';
 import { checkAndConsumeSarvamQuota, getTrialStatus, getUserQuota } from './quota.mjs';
+import { getHybridStatus, runHybridSkydiveStep } from './skydiveV2.mjs';
 import { JOB_ROLE_PACKS, listRecentWorkspaceFiles, readWorkspaceFull } from './jobActions.mjs';
 import { clearMemory, forgetFact, getMemoryContext, rememberFact } from './memoryStore.mjs';
 import { clearAuditLog, getAuditLog } from './safetyNet.mjs';
@@ -1024,6 +1026,7 @@ export async function dispatchApi(req, res) {
     '/api/screen',
     '/api/coach',
     '/api/skydive/step',
+    '/api/skydive/hybrid-step',
   ]);
   if (meteredPaths.has(url.pathname) && req.method === 'POST') {
     const gate = await checkAndConsumeSarvamQuota({ req, userId: authUser.id, weight: 1 });
@@ -1163,6 +1166,31 @@ export async function dispatchApi(req, res) {
   }
   if (url.pathname === '/api/stt' && req.method === 'POST') {
     await handleStt(req, res);
+    return true;
+  }
+  // === OpenAI Skydive v2 Hybrid Endpoints (CDP + Win32 UIA + Batched Macro) ===
+  if (url.pathname === '/api/skydive/cdp/status' && req.method === 'GET') {
+    sendJson(res, 200, await getHybridStatus());
+    return true;
+  }
+  if (url.pathname === '/api/skydive/cdp/launch' && req.method === 'POST') {
+    const body = await readJson(req).catch(() => ({}));
+    sendJson(res, 200, launchDebugChrome(String(body.url || 'https://mail.google.com')));
+    return true;
+  }
+  if (url.pathname === '/api/skydive/hybrid-step' && req.method === 'POST') {
+    const apiKey = getApiKey(req);
+    if (!apiKey) {
+      sendJson(res, 503, { error: 'SARVAM_API_KEY not configured', fallback: true });
+      return true;
+    }
+    try {
+      const body = await readJson(req);
+      const result = await runHybridSkydiveStep({ apiKey, body });
+      sendJson(res, result.status, result.payload);
+    } catch (err) {
+      sendJson(res, 502, { error: err instanceof Error ? err.message : 'Hybrid Skydive failed' });
+    }
     return true;
   }
   // === OpenAI Skydive Replica Endpoints ===

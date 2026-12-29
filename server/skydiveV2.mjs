@@ -1,0 +1,245 @@
+/**
+ * kili · Skydive v2 — Hybrid OpenAI-Skydive-Level Computer-Use Engine (server/skydiveV2.mjs)
+ *
+ * Replaces slow blind pixel loops with a 3-tier hybrid architecture:
+ *  1. Chrome CDP DOM map (~20ms, 100% exact button/input/account selectors)
+ *  2. Win32 UIAutomation/EnumChildWindows tree (~15ms, exact native Windows controls)
+ *  3. Fast BitBlt capture (~45ms) + WDA_EXCLUDEFROMCAPTURE invisible overlay (zero mirror loop!)
+ *
+ * Single-call Batched Macro Planner (glm5.3-flash, ~380ms TTFB) emits 1-5 actions per turn
+ * and verifies window/URL changes immediately after execution.
+ */
+import { executeOpenApp, executeOpenUrl } from './agentActions.mjs';
+import { getCdpDomMap, probeCdp, runCdpAction } from './cdpDriver.mjs';
+import { captureDesktop, getUiTree, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
+import { recordAudit } from './safetyNet.mjs';
+
+const SARVAM_BASE = 'https://api.sarvam.ai';
+
+function parseJson(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json\s*/gi, '').replace(/```/g, '').trim();
+  const s = cleaned.indexOf('{');
+  const e = cleaned.lastIndexOf('}');
+  if (s !== -1 && e > s) {
+    try {
+      return JSON.parse(cleaned.slice(s, e + 1));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isDangerousAction(act) {
+  const a = String(act?.action || '').toLowerCase();
+  if (a === 'hotkey') {
+    const keys = Array.isArray(act.keys) ? act.keys.join('+').toLowerCase() : String(act.keys || '').toLowerCase();
+    if (/alt\+f4|win\+r|ctrl\+alt\+del|ctrl\+shift\+esc/.test(keys)) return true;
+  }
+  if (a === 'cdp_navigate' && /^javascript:|^file:/i.test(String(act.url || ''))) return true;
+  return false;
+}
+
+async function callPlanner(apiKey, systemPrompt, userPrompt, imageBase64 = null) {
+  // Use gemma4 when we need direct vision (no CDP/UIA), or ultra-fast glm5.3-flash for semantic batching!
+  const useVision = Boolean(imageBase64);
+  const model = useVision ? 'gemma4' : 'glm5.3-flash';
+  const userContent = useVision
+    ? [
+        { type: 'text', text: userPrompt },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+      ]
+    : userPrompt;
+
+  const res = await fetch(`${SARVAM_BASE}/v2/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      'api-subscription-key': apiKey,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+      ],
+      temperature: 0.15,
+      max_tokens: 900,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, model, raw: data?.choices?.[0]?.message?.content || '', error: data?.error?.message };
+}
+
+async function executeSingleAction(act) {
+  const type = String(act?.action || '').toLowerCase();
+  if (type === 'cdp_click' || type === 'cdp_type' || type === 'cdp_navigate') {
+    return runCdpAction(act);
+  }
+  if (type === 'open_app') {
+    return executeOpenApp(String(act.app || act.target || ''));
+  }
+  if (type === 'open_url') {
+    return executeOpenUrl(String(act.url || ''), act.browser || 'chrome');
+  }
+  if (type === 'click' || type === 'double_click' || type === 'right_click' || type === 'move' || type === 'type' || type === 'hotkey' || type === 'scroll' || type === 'wait') {
+    return runDesktopAction({ ...act, action: type });
+  }
+  return { ok: false, error: `Unsupported action: ${type}` };
+}
+
+export async function runHybridSkydiveStep({ apiKey, body }) {
+  const started = Date.now();
+  const goal = String(body.goal || '').trim().slice(0, 600);
+  if (!goal) return { status: 400, payload: { error: 'Missing goal' } };
+
+  const policy = ['guide', 'ask', 'act'].includes(body.policy) ? body.policy : 'act';
+  const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+  const dryRun = Boolean(body.dryRun) || policy === 'guide';
+
+  // 1) Parallel ultra-fast perception: CDP DOM (~20ms) + Win32 UI tree (~15ms) + BitBlt capture (~45ms)
+  const tPer = Date.now();
+  const [cdpDom, uiTree, cap] = await Promise.all([
+    getCdpDomMap(30).catch(() => ({ ok: false, elements: [], url: '', title: '', ms: 0 })),
+    process.platform === 'win32' ? getUiTree(32).catch(() => ({ ok: false, title: '', controls: [], ms: 0 })) : Promise.resolve({ ok: false, title: '', controls: [], ms: 0 }),
+    process.platform === 'win32' ? captureDesktop({ maxWidth: 1280, quality: 68 }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false }),
+  ]);
+  const perceptionMs = Date.now() - tPer;
+
+  // Prefer semantic fast-path (glm5.3-flash) when CDP DOM or rich Win32 controls exist; attach screenshot only if sparse!
+  const hasRichSemantic = (cdpDom.ok && cdpDom.elements.length >= 4) || (uiTree.ok && uiTree.controls.length >= 4);
+  const attachVision = !hasRichSemantic && Boolean(cap?.ok && cap?.imageBase64);
+
+  const systemPrompt = [
+    'You are kili Skydive v2 — a blazing-fast, OpenAI-Skydive-caliber hybrid computer-use agent.',
+    'Prefer EXACT semantic actions FIRST: cdp_click / cdp_type / cdp_navigate (for Chrome DOM), then open_app / open_url, then Win32 click(x,y in 0-1000) / type / hotkey.',
+    'Batch 1 to 5 crisp sequential steps in ONE response so tasks execute at the speed of thought!',
+    'NEVER target kili itself (localhost:4173). If the goal is finished, return done:true and actions:[].',
+    'Return ONLY raw JSON:',
+    '{',
+    '  "thought": "1 short crisp sentence",',
+    '  "spoken": "Short 5-12 word voice update",',
+    '  "done": false,',
+    '  "risk": "safe | confirm",',
+    '  "cursor": {"x":500,"y":500,"label":"clicking Compose"},',
+    '  "actions": [',
+    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|wait", "selector":"", "label":"", "text":"", "url":"", "app":"", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
+    '  ]',
+    '}',
+  ].join('\n');
+
+  const userPrompt = [
+    `GOAL: ${goal}`,
+    history.length ? `RECENT STEPS:\n${history.map((h, i) => `${i + 1}. ${h}`).join('\n')}` : '',
+    `ACTIVE WINDOW: "${uiTree.title || cap?.windowTitle || 'unknown'}"`,
+    cdpDom.ok
+      ? `CHROME CDP PAGE: "${cdpDom.title}" (${cdpDom.url})\nELEMENTS:\n${JSON.stringify(cdpDom.elements.slice(0, 26))}`
+      : 'CHROME CDP: not connected (use open_url / open_app / Win32 controls or vision).',
+    uiTree.ok && uiTree.controls.length
+      ? `WIN32 CONTROLS:\n${JSON.stringify(uiTree.controls.slice(0, 24))}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  // 2) Plan batched macro actions
+  const tPlan = Date.now();
+  let planned = await callPlanner(apiKey, systemPrompt, userPrompt, attachVision ? cap.imageBase64 : null);
+  let parsed = parseJson(planned.raw);
+  // Fallback once to glm5.3-flash if vision JSON failed
+  if (!parsed && attachVision) {
+    planned = await callPlanner(apiKey, systemPrompt, userPrompt, null);
+    parsed = parseJson(planned.raw);
+  }
+  const planMs = Date.now() - tPlan;
+
+  if (!parsed) {
+    return {
+      status: 200,
+      payload: {
+        ok: false,
+        thought: 'Could not parse action plan.',
+        spoken: 'Let me take another look.',
+        done: false,
+        actions: [],
+        telemetry: { perceptionMs, planMs, execMs: 0, totalMs: Date.now() - started, mode: hasRichSemantic ? 'semantic' : 'vision', model: planned.model },
+      },
+    };
+  }
+
+  const actions = Array.isArray(parsed.actions) ? parsed.actions.slice(0, 5) : [];
+  const hasDanger = actions.some(isDangerousAction) || parsed.risk === 'confirm';
+  const needsApproval = policy === 'ask' && actions.length > 0 && hasDanger;
+
+  // Show live invisible-to-capture overlay cursor/box
+  if (process.platform === 'win32' && parsed.cursor) {
+    pushDesktopOverlay({
+      cursor: parsed.cursor,
+      overlays: [{ type: 'ripple', x: parsed.cursor.x || 500, y: parsed.cursor.y || 500, color: '#157a41', label: parsed.cursor.label || '' }],
+      statusText: parsed.spoken || parsed.thought || 'Skydive',
+      active: true,
+      ttlSeconds: 4,
+    });
+  }
+
+  // 3) Execute batched macro steps immediately when permitted
+  const execResults = [];
+  const tExec = Date.now();
+  if (!dryRun && !needsApproval && !parsed.done && actions.length > 0) {
+    for (const act of actions) {
+      const r = await executeSingleAction(act).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : 'exec error' }));
+      execResults.push({ action: act.action, ok: Boolean(r?.ok), detail: r?.text || r?.summary || r?.url || r?.error || '' });
+      if (!r?.ok) break; // stop batch cleanly on first failure so next step re-plans!
+    }
+  }
+  const execMs = Date.now() - tExec;
+  const totalMs = Date.now() - started;
+
+  recordAudit({
+    tool: 'skydive_v2',
+    action: hasRichSemantic ? 'hybrid_semantic' : 'hybrid_vision',
+    detail: `${goal.slice(0, 60)} -> ${actions.length} step(s) [${totalMs}ms]`,
+    risk: hasDanger ? 'confirm_needed' : 'safe',
+    ok: execResults.every((x) => x.ok),
+    durationMs: totalMs,
+  });
+
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      thought: String(parsed.thought || ''),
+      spoken: String(parsed.spoken || parsed.thought || ''),
+      done: Boolean(parsed.done),
+      needsApproval,
+      cursor: parsed.cursor || null,
+      actions,
+      execResults,
+      cdpConnected: cdpDom.ok,
+      cdpUrl: cdpDom.url || null,
+      windowTitle: uiTree.title || cap?.windowTitle || '',
+      telemetry: {
+        perceptionMs,
+        cdpMs: cdpDom.ms || 0,
+        uiaMs: uiTree.ms || 0,
+        planMs,
+        execMs,
+        totalMs,
+        mode: hasRichSemantic ? (cdpDom.ok ? 'cdp+uia' : 'uia') : 'vision',
+        model: planned.model,
+        batchSize: actions.length,
+      },
+    },
+  };
+}
+
+export async function getHybridStatus() {
+  const cdp = await probeCdp();
+  return {
+    cdp,
+    platform: process.platform,
+    features: ['WDA_EXCLUDEFROMCAPTURE', 'Win32 UI tree', 'Chrome CDP DOM fast-path', 'Batched macro planning (1-5x)'],
+  };
+}

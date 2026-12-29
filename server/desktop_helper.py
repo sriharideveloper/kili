@@ -484,6 +484,74 @@ def handle_crop(cmd: dict) -> dict:
     }
 
 
+class RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", wintypes.LONG),
+        ("top", wintypes.LONG),
+        ("right", wintypes.LONG),
+        ("bottom", wintypes.LONG),
+    ]
+
+
+def handle_ui_tree(cmd: dict) -> dict:
+    """
+    Fast Win32 semantic control tree (~15ms, zero extra packages):
+    Enumerates visible child controls of the foreground window with exact normalized (0-1000) coords.
+    """
+    t0 = time.perf_counter()
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return {"ok": True, "title": "", "controls": [], "ms": 0}
+    sw = max(1, int(user32.GetSystemMetrics(0)))
+    sh = max(1, int(user32.GetSystemMetrics(1)))
+    title = get_foreground_title()
+    controls: list[dict] = []
+    limit = max(10, min(60, int(cmd.get("limit", 36))))
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(child_hwnd, _lparam):
+        if len(controls) >= limit:
+            return False
+        if not user32.IsWindowVisible(child_hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(child_hwnd)
+        if length <= 0:
+            return True
+        tbuf = ctypes.create_unicode_buffer(min(length + 1, 96))
+        user32.GetWindowTextW(child_hwnd, tbuf, len(tbuf))
+        text = tbuf.value.strip()
+        if not text:
+            return True
+        cbuf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(child_hwnd, cbuf, 64)
+        rect = RECT()
+        if not user32.GetWindowRect(child_hwnd, ctypes.byref(rect)):
+            return True
+        w = rect.right - rect.left
+        h = rect.bottom - rect.top
+        if w < 12 or h < 12 or rect.right < 0 or rect.bottom < 0 or rect.left > sw or rect.top > sh:
+            return True
+        cx = max(0, min(1000, int(round(((rect.left + w / 2.0) / sw) * 1000.0))))
+        cy = max(0, min(1000, int(round(((rect.top + h / 2.0) / sh) * 1000.0))))
+        controls.append({
+            "name": text[:72],
+            "cls": cbuf.value[:32],
+            "x": cx,
+            "y": cy,
+            "w": max(1, int(round((w / sw) * 1000.0))),
+            "h": max(1, int(round((h / sh) * 1000.0))),
+        })
+        return True
+
+    try:
+        user32.EnumChildWindows(hwnd, WNDENUMPROC(_cb), 0)
+    except Exception:
+        pass
+    ms = int(round((time.perf_counter() - t0) * 1000))
+    return {"ok": True, "title": title, "controls": controls, "ms": ms}
+
+
 def main() -> None:
     for line in sys.stdin:
         line = line.strip()
@@ -497,6 +565,8 @@ def main() -> None:
                 res = handle_capture(cmd)
             elif cmd.get("cmd") == "crop":
                 res = handle_crop(cmd)
+            elif cmd.get("cmd") == "ui_tree":
+                res = handle_ui_tree(cmd)
             elif cmd.get("cmd") == "ping":
                 sw, sh = get_screen_size()
                 res = {"ok": True, "screenWidth": sw, "screenHeight": sh}

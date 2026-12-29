@@ -34,11 +34,19 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
 
 
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+
 def make_click_through(hwnd: int) -> None:
     user32 = ctypes.windll.user32
     style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
     new_style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+    # OpenAI Skydive secret sauce: make overlay physically invisible to screenshots (zero flicker & zero mirror loop!)
+    try:
+        user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+    except Exception:
+        pass
 
 
 class SkydiveOverlay:

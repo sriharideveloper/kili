@@ -20,6 +20,7 @@ import {
 import type { LanguageCode } from '../types';
 import { ArrowRightIcon, CheckIcon, CloseIcon, SparkIcon } from './Icons';
 import { JarvisAvatar } from './JarvisAvatar';
+import { SkydivePilotBar } from './SkydivePilotBar';
 import { SkydiveViewport, type FilmstripFrame } from './SkydiveViewport';
 
 type SafetyPolicy = 'guide' | 'ask' | 'act';
@@ -492,6 +493,9 @@ export function DesktopAgentView({
             compact
           />
         </div>
+
+        {/* OpenAI Skydive v2 Hybrid Pilot (CDP + Win32 UIA + Batched Macros) */}
+        <SkydivePilotBar policy={policy} onSpeak={onSpeak} />
 
         {/* Open-Skydive Control Mode & Settings */}
         <div className="rail-card">

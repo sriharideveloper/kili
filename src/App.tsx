@@ -133,7 +133,7 @@ const QUICK_ACTIONS = [
   { label: 'Gmail in Chrome', kind: 'jarvis' as const, prompt: 'Open Gmail in my Chrome browser' },
   { label: 'Draw Ronaldo in Paint', kind: 'jarvis' as const, prompt: 'Draw Cristiano Ronaldo in his #7 jersey in MS Paint' },
   { label: 'Critique my workspace', kind: 'jarvis' as const, prompt: 'Check the files in my agent_workspace, read the most interesting one, and give me 3 sharp concrete improvements.' },
-  { label: 'Guide my screen', kind: 'desktop' as const, prompt: 'Inspect my screen with Clef, highlight the key area, and explain what I should do next.' },
+  { label: 'Skydive v2 Pilot ↗', kind: 'desktop' as const, prompt: 'Inspect my screen, use CDP or Win32 controls, and complete my next step.' },
   { label: 'Write & run Python', kind: 'jarvis' as const, prompt: 'Write a Python script fib.py that prints the first 12 Fibonacci numbers and their sum, run it to verify output, and tell me the result.' },
 ];
 
