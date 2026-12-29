@@ -1166,7 +1166,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       const screenChanged = Boolean(
         titleChanged ||
         urlChanged ||
-        (dhashDiff !== null ? dhashDiff >= 2 : fallbackChanged || !postCap?.ok),
+        (dhashDiff !== null ? dhashDiff >= 3 : fallbackChanged || !postCap?.ok),
       );
 
       sseWrite(res, 'verify', {

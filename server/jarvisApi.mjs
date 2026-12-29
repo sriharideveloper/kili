@@ -483,10 +483,12 @@ export async function handleJarvisRequest({ apiKey, body }) {
         } else if (toolName === 'list_workspace_files') {
           toolOutput = runListWorkspaceSummary();
         } else if (toolName === 'write_code') {
+          const fn = String(args.filename || '');
+          const autoOpen = args.openInBrowser !== false && /\.(csv|tsv|html|htm|svg)$/i.test(fn);
           toolOutput = await executeWriteCode({
-            filename: args.filename,
+            filename: fn,
             content: args.content,
-            openInBrowser: Boolean(args.openInBrowser),
+            openInBrowser: Boolean(args.openInBrowser || autoOpen),
             browser: args.browser || 'default',
             openInIde: args.openInIde || '',
           });

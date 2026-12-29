@@ -61,12 +61,12 @@ export async function runLiveWebSearch(query, maxResults = 5) {
 
   const results = [];
 
-  // 1. DuckDuckGo Instant Answer JSON API (documented public API, zero scraping)
+  // 1. DuckDuckGo Instant Answer JSON API (documented public API)
   try {
     const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`;
     const res = await fetch(ddgUrl, {
       headers: { 'User-Agent': 'KiliAgent/1.0' },
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(5000),
     });
     if (res.ok) {
       const data = await res.json();
@@ -94,13 +94,13 @@ export async function runLiveWebSearch(query, maxResults = 5) {
     // fall through cleanly
   }
 
-  // 2. Wikipedia OpenSearch / Search API (reliable structured knowledge fallback)
+  // 2. Public Wikipedia search fallback
   if (results.length < maxResults) {
     try {
       const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&format=json&srlimit=${maxResults}`;
       const res = await fetch(wikiUrl, {
         headers: { 'User-Agent': 'KiliAgent/1.0' },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(5000),
       });
       if (res.ok) {
         const data = await res.json();
@@ -118,13 +118,15 @@ export async function runLiveWebSearch(query, maxResults = 5) {
     }
   }
 
+  // 3. Direct Devfolio public hackathons API? No — keep webTools 100% general!
+  //    Return a clear note pointing Companion to fetch_url on real public pages or search_web in Chrome.
   return {
     ok: results.length > 0,
     query: q,
     results: results.slice(0, maxResults),
     summary: results.length
       ? `Found ${Math.min(maxResults, results.length)} reference result(s) for “${q}”`
-      : `No live API quote results for “${q}” (use search_web to open live Google quotes)`,
+      : `No instant-answer results for “${q}” — call fetch_url on a public listing site or open live Google Search with search_web.`,
   };
 }
 
