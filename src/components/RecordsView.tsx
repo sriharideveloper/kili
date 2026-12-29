@@ -10,6 +10,7 @@ import {
   type DbState,
 } from '../services/dbClient';
 import { formatInrShort, parseCsvToRecords } from '../services/pulse';
+import { getSessionApiKey } from '../services/sarvam';
 import { CheckIcon, CloseIcon } from './Icons';
 import { InfoTip } from './InfoTip';
 
@@ -30,6 +31,39 @@ export function RecordsView({ db, onRefresh, onGoPulse }: RecordsViewProps) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const csvRef = useRef<HTMLInputElement | null>(null);
+  const docRef = useRef<HTMLInputElement | null>(null);
+  const [docBusy, setDocBusy] = useState(false);
+  const [docResult, setDocResult] = useState<string | null>(null);
+
+  const handleScanBill = async (file?: File | null) => {
+    if (!file || docBusy) return;
+    setDocBusy(true);
+    setDocResult(null);
+    flash('Scanning bill with Sarvam Document AI…');
+    try {
+      const form = new FormData();
+      form.append('file', file, file.name);
+      form.append('language', 'en-IN');
+      form.append('output_format', 'md');
+      const headers: Record<string, string> = {};
+      const uk = getSessionApiKey();
+      if (uk) headers['x-sarvam-key'] = uk;
+      const res = await fetch('/api/doc-ai/parse', { method: 'POST', credentials: 'include', headers, body: form });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; pending?: boolean; text?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        flash(data.error || 'Document AI could not parse this file.');
+      } else if (data.pending) {
+        flash('Document AI is still processing — try a smaller single-page image/PDF.');
+      } else if (data.text) {
+        setDocResult(data.text);
+        flash('Bill parsed via Sarvam Document AI!');
+      }
+    } catch {
+      flash('Network error calling Document AI.');
+    } finally {
+      setDocBusy(false);
+    }
+  };
 
   const records = db?.records || [];
   const summary = db?.summary || { count: 0, revenue: 0, cost: 0, net: 0, waste: 0, overdue: 0, overdueCount: 0 };
@@ -116,6 +150,10 @@ export function RecordsView({ db, onRefresh, onGoPulse }: RecordsViewProps) {
 
         <div className="rec-head-btns">
           <input ref={csvRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => { void handleCsv(e.target.files?.[0]); e.target.value = ''; }} />
+          <input ref={docRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" hidden onChange={(e) => { void handleScanBill(e.target.files?.[0]); e.target.value = ''; }} />
+          <button type="button" className="btn-ghost-xs" disabled={docBusy} onClick={() => docRef.current?.click()}>
+            {docBusy ? 'Scanning…' : 'Scan Bill (Doc AI)'}
+          </button>
           <button type="button" className="btn-ghost-xs" onClick={() => csvRef.current?.click()}>+ Upload CSV</button>
           <button type="button" className="btn-ghost-xs" disabled={busy} onClick={async () => { setBusy(true); await dbSeedPreset('shop'); await onRefresh(); flash('Loaded real editable Shop sample rows.'); setBusy(false); }}>
             Sample Shop
@@ -142,6 +180,19 @@ export function RecordsView({ db, onRefresh, onGoPulse }: RecordsViewProps) {
       </div>
 
       {msg && <div className="simple-toast">{msg}</div>}
+
+      {docResult && (
+        <div className="biz-summary-box" style={{ borderColor: '#157a41', background: '#f4faf6', marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <span className="section-label" style={{ color: '#157a41' }}>DOCUMENT AI · EXTRACTED BILL</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="btn-ghost-xs" onClick={() => { void navigator.clipboard.writeText(docResult); flash('Copied extracted text.'); }}>Copy</button>
+              <button type="button" className="btn-ghost-xs" onClick={() => setDocResult(null)}>Close</button>
+            </div>
+          </div>
+          <pre style={{ margin: 0, fontSize: 11.5, whiteSpace: 'pre-wrap', maxHeight: 180, overflowY: 'auto' }}>{docResult}</pre>
+        </div>
+      )}
 
       {/* Quick Add Form */}
       <form className="rec-add-form" onSubmit={(e) => void handleAdd(e)}>

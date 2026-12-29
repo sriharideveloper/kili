@@ -19,7 +19,7 @@ import {
   type PulseRecord,
   type PulseScanResult,
 } from '../services/pulse';
-import { unlockVoiceAudio } from '../services/sarvam';
+import { getSessionApiKey, unlockVoiceAudio } from '../services/sarvam';
 import type { LanguageCode } from '../types';
 import {
   ArrowRightIcon,
@@ -107,6 +107,34 @@ export function PulseView({
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<PulseScanResult | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [translateLang, setTranslateLang] = useState<string>('hi-IN');
+  const [translating, setTranslating] = useState(false);
+  const [translatedBrief, setTranslatedBrief] = useState<string | null>(null);
+
+  const handleTranslateBrief = async () => {
+    if (!result?.spokenBrief || translating) return;
+    setTranslating(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const uk = getSessionApiKey();
+      if (uk) headers['x-sarvam-key'] = uk;
+      const res = await fetch('/api/translate', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ input: result.spokenBrief, sourceLanguage: 'auto', targetLanguage: translateLang }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { translatedText?: string };
+        if (data.translatedText) {
+          setTranslatedBrief(data.translatedText);
+          onSpeak(data.translatedText);
+        }
+      }
+    } finally {
+      setTranslating(false);
+    }
+  };
   const [err, setErr] = useState<string | null>(null);
   const csvRef = useRef<HTMLInputElement | null>(null);
 
@@ -384,13 +412,46 @@ export function PulseView({
               </div>
             )}
 
+            {translatedBrief && (
+              <div className="biz-summary-box" style={{ borderColor: '#157a41', background: '#f4faf6' }}>
+                <div style={{ fontSize: 10.5, fontFamily: 'var(--mono)', color: '#157a41', marginBottom: 4 }}>
+                  MAYURA TRANSLATE ({translateLang})
+                </div>
+                <p style={{ margin: 0, fontSize: 13.5 }}>{translatedBrief}</p>
+              </div>
+            )}
+
             {result.flaws.length > 0 && (
               <div className="pulse-flaws-wrap">
-                <div className="rail-card-head">
+                <div className="rail-card-head" style={{ flexWrap: 'wrap', gap: 6 }}>
                   <span className="section-label">ISSUES TO FIX ({result.flaws.length})</span>
-                  <button type="button" className="btn-ghost-xs" onClick={() => onSpeak(result.spokenBrief)}>
-                    <VolumeOnIcon /> Listen Again
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <select
+                      className="field-input"
+                      style={{ padding: '3px 6px', fontSize: 11, width: 'auto' }}
+                      value={translateLang}
+                      onChange={(e) => setTranslateLang(e.target.value)}
+                      aria-label="Translate language"
+                    >
+                      <option value="hi-IN">Hindi</option>
+                      <option value="ml-IN">Malayalam</option>
+                      <option value="ta-IN">Tamil</option>
+                      <option value="te-IN">Telugu</option>
+                      <option value="kn-IN">Kannada</option>
+                      <option value="bn-IN">Bengali</option>
+                      <option value="mr-IN">Marathi</option>
+                      <option value="gu-IN">Gujarati</option>
+                      <option value="pa-IN">Punjabi</option>
+                      <option value="od-IN">Odia</option>
+                      <option value="en-IN">English</option>
+                    </select>
+                    <button type="button" className="btn-ghost-xs" disabled={translating} onClick={() => void handleTranslateBrief()}>
+                      {translating ? 'Translating…' : 'Translate (Mayura)'}
+                    </button>
+                    <button type="button" className="btn-ghost-xs" onClick={() => onSpeak(translatedBrief || result.spokenBrief)}>
+                      <VolumeOnIcon /> Listen Again
+                    </button>
+                  </div>
                 </div>
                 <div className="pulse-flaws-list">
                   {result.flaws.map((flaw, i) => {

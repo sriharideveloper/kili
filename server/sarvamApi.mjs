@@ -41,6 +41,7 @@ import { handleJarvisRequest } from './jarvisApi.mjs';
 import { handlePulseScan } from './pulseApi.mjs';
 import { checkAndConsumeSarvamQuota, getTrialStatus, getUserQuota } from './quota.mjs';
 import { getHybridStatus, runHybridSkydiveStep } from './skydiveV2.mjs';
+import { handleDictate, handleDocAiParse, handleTranslate } from './sarvamExtras.mjs';
 import { handleTandemStream } from './tandemEngine.mjs';
 import { JOB_ROLE_PACKS, listRecentWorkspaceFiles, readWorkspaceFull } from './jobActions.mjs';
 import { clearMemory, forgetFact, getMemoryContext, rememberFact } from './memoryStore.mjs';
@@ -176,6 +177,9 @@ export async function handleHealth(req, res) {
       clef: 'clef',
       tts: process.env.SARVAM_TTS_MODEL || 'bulbul:v3',
       stt: process.env.SARVAM_STT_MODEL || 'saaras:v4',
+      translate: 'mayura:v1',
+      dictate: 'v2/dictate',
+      docAi: 'doc-ai/v1',
       vision: SARVAM_PLANNER_PRESETS,
       speakers: ['shubh', 'priya', 'aditya', 'kavya', 'ritu', 'rohan', 'amit', 'neha'],
     },
@@ -1029,6 +1033,9 @@ export async function dispatchApi(req, res) {
     '/api/skydive/step',
     '/api/skydive/hybrid-step',
     '/api/skydive/tandem',
+    '/api/translate',
+    '/api/dictate',
+    '/api/doc-ai/parse',
   ]);
   if (meteredPaths.has(url.pathname) && req.method === 'POST') {
     const gate = await checkAndConsumeSarvamQuota({ req, userId: authUser.id, weight: 1 });
@@ -1168,6 +1175,61 @@ export async function dispatchApi(req, res) {
   }
   if (url.pathname === '/api/stt' && req.method === 'POST') {
     await handleStt(req, res);
+    return true;
+  }
+  if (url.pathname === '/api/translate' && req.method === 'POST') {
+    const apiKey = getApiKey(req);
+    if (!apiKey) {
+      sendJson(res, 503, { error: 'SARVAM_API_KEY not configured' });
+      return true;
+    }
+    try {
+      const body = await readJson(req);
+      const out = await handleTranslate({ apiKey, body });
+      sendJson(res, out.status, out.payload);
+    } catch (err) {
+      sendJson(res, 502, { error: err instanceof Error ? err.message : 'Translate error' });
+    }
+    return true;
+  }
+  if (url.pathname === '/api/dictate' && req.method === 'POST') {
+    const apiKey = getApiKey(req);
+    if (!apiKey) {
+      sendJson(res, 503, { error: 'SARVAM_API_KEY not configured', fallback: true });
+      return true;
+    }
+    const contentType = req.headers['content-type'] || '';
+    if (!contentType.toLowerCase().includes('multipart/form-data')) {
+      sendJson(res, 400, { error: 'Expected multipart/form-data audio upload' });
+      return true;
+    }
+    try {
+      const bodyBuf = await readBuffer(req, 6 * 1024 * 1024);
+      const out = await handleDictate({ apiKey, contentType, bodyBuf });
+      sendJson(res, out.status, out.payload);
+    } catch (err) {
+      sendJson(res, 502, { error: err instanceof Error ? err.message : 'Dictate error', fallback: true });
+    }
+    return true;
+  }
+  if (url.pathname === '/api/doc-ai/parse' && req.method === 'POST') {
+    const apiKey = getApiKey(req);
+    if (!apiKey) {
+      sendJson(res, 503, { error: 'SARVAM_API_KEY not configured' });
+      return true;
+    }
+    const contentType = req.headers['content-type'] || '';
+    if (!contentType.toLowerCase().includes('multipart/form-data')) {
+      sendJson(res, 400, { error: 'Expected multipart/form-data document upload' });
+      return true;
+    }
+    try {
+      const bodyBuf = await readBuffer(req, 10 * 1024 * 1024);
+      const out = await handleDocAiParse({ apiKey, contentType, bodyBuf });
+      sendJson(res, out.status, out.payload);
+    } catch (err) {
+      sendJson(res, 502, { error: err instanceof Error ? err.message : 'Document AI error' });
+    }
     return true;
   }
   // === OpenAI Skydive v2 Hybrid Endpoints (CDP + Win32 UIA + Batched Macro) ===

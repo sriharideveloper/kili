@@ -338,9 +338,27 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
           setStatus('Did not catch that — try again.');
           return;
         }
-        setStatus('Transcribing with Saaras…');
-        const sttRes = await transcribeWithSaaras(blob, 'en-IN');
-        const text = sttRes?.transcript?.trim() || '';
+        setStatus('Cleaning voice with Sarvam Dictate…');
+        let text = '';
+        try {
+          const form = new FormData();
+          form.append('file', blob, 'dictate.webm');
+          form.append('language_code', 'auto');
+          const dHdrs: Record<string, string> = {};
+          const uk = getSessionApiKey();
+          if (uk) dHdrs['x-sarvam-key'] = uk;
+          const dRes = await fetch('/api/dictate', { method: 'POST', credentials: 'include', headers: dHdrs, body: form });
+          if (dRes.ok) {
+            const dData = (await dRes.json()) as { transcript?: string };
+            text = dData.transcript?.trim() || '';
+          }
+        } catch {
+          // graceful fallback to Saaras STT below
+        }
+        if (!text) {
+          const sttRes = await transcribeWithSaaras(blob, 'en-IN');
+          text = sttRes?.transcript?.trim() || '';
+        }
         if (text) {
           setGoal(text);
           void runTandem(text);

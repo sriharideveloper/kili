@@ -27,6 +27,9 @@ A calm, zero-clutter **AI Chief of Staff** for Indian shop owners, D2C founders,
 | **Sarvam 105B (`sarvam-105b-conversations`)** | Low-latency conversational follow-ups |
 | **Bulbul (`bulbul:v3`)** | Natural Indian-language voice briefings (defaults: `Ritu` & `Aditya`) |
 | **Saaras (`saaras:v4`)** | Hands-free codemix speech-to-text across Indian languages |
+| **Dictate (`v2/dictate`)** | Filler-free voice dictation (`Saaras v4` + `Sarvam 105B`) in Tandem's Mic bar |
+| **Mayura / Sarvam Translate (`mayura:v1`)** | 1-click translation of Pulse briefs & reminders into 11 Indian languages |
+| **Document AI (`doc-ai/v1/job/parse`)** | Async invoice/GST bill PDF & image scanning right inside **Records** |
 
 **11 Native Indian Languages:** `en-IN`, `hi-IN`, `ml-IN`, `ta-IN`, `te-IN`, `kn-IN`, `bn-IN`, `mr-IN`, `gu-IN`, `pa-IN`, `od-IN` (+ 8 World languages via browser fallback).
 
