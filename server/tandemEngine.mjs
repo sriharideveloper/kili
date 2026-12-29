@@ -1218,8 +1218,16 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         // non-fatal
       }
 
-      // Single-step done cleanly after successful open/search/draft when planner says done
-      if (parsed.done && !hadErr) {
+      // Single-step done cleanly after successful open/search/draft/window close when no follow-up remains
+      const closedAndGone =
+        !hadErr &&
+        screenChanged &&
+        safeActions.length === 1 &&
+        safeActions[0].action === 'window_action' &&
+        safeActions[0].op === 'close' &&
+        !/\b(and|then|after|open|click|switch|create|make|type)\b/i.test(goal);
+
+      if ((parsed.done || closedAndGone) && !hadErr) {
         if (missionSteps.length > 0) sseWrite(res, 'mission', { steps: missionSteps, activeIndex: missionSteps.length });
         finish({ reason: 'completed', message: parsed.spoken || parsed.thought || 'Done.', totalMs: Date.now() - stepT0 });
         break;
