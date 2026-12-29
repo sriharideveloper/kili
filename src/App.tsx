@@ -288,6 +288,17 @@ export default function App() {
     void refreshAuthAndDb();
   }, [refreshAuthAndDb]);
 
+  // Keep Web Audio unlocked on any user interaction so Bulbul v3 voice is always audible
+  useEffect(() => {
+    const onUnlock = () => unlockVoiceAudio();
+    window.addEventListener('pointerdown', onUnlock, { passive: true });
+    window.addEventListener('keydown', onUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onUnlock);
+      window.removeEventListener('keydown', onUnlock);
+    };
+  }, []);
+
   useEffect(() => {
     void fetchServerStatus().then((st) => {
       const ok = Boolean(st.ok && st.sarvamConfigured);

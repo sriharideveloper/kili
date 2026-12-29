@@ -377,22 +377,28 @@ export async function speakCue(params: {
           const ctx = ensureAudioContext();
           if (ctx) {
             try {
-              if (ctx.state === 'suspended') await ctx.resume();
-              const decoded = await ctx.decodeAudioData(bytes.slice(0).buffer);
-              if (finished || myEpoch !== speechEpoch) return stop;
-              const src = ctx.createBufferSource();
-              src.buffer = decoded;
-              src.connect(ctx.destination);
-              sharedSource = src;
-              src.onended = () => {
-                if (sharedSource === src) sharedSource = null;
-                finish();
-              };
-              onSource?.('bulbul');
-              onStart?.();
-              src.start(0);
-              if (ctx.state !== 'running') onBlocked?.();
-              return stop;
+              if (ctx.state === 'suspended') {
+                await Promise.race([
+                  ctx.resume(),
+                  new Promise((resolve) => window.setTimeout(resolve, 450)),
+                ]);
+              }
+              if (ctx.state === 'running') {
+                const decoded = await ctx.decodeAudioData(bytes.slice(0).buffer);
+                if (finished || myEpoch !== speechEpoch) return stop;
+                const src = ctx.createBufferSource();
+                src.buffer = decoded;
+                src.connect(ctx.destination);
+                sharedSource = src;
+                src.onended = () => {
+                  if (sharedSource === src) sharedSource = null;
+                  finish();
+                };
+                onSource?.('bulbul');
+                onStart?.();
+                src.start(0);
+                return stop;
+              }
             } catch {
               // Fall through to HTMLAudioElement
             }
