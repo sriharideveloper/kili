@@ -44,8 +44,41 @@ export async function probeCdp(timeoutMs = 350) {
   }
 }
 
-export function launchDebugChrome(startUrl = 'https://mail.google.com') {
+function isIgnoredCdpUrl(rawUrl) {
+  const u = String(rawUrl || '').toLowerCase();
+  if (!u) return true;
+  if (/^(chrome|edge|brave|devtools|chrome-extension|about|view-source):/.test(u)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1):(4173|5173)(\/|$)/.test(u)) return true;
+  if (/^https?:\/\/kili-seven\.vercel\.app(\/|$)/.test(u)) return true;
+  return false;
+}
+
+function pickBestCdpTab(tabs) {
+  if (!Array.isArray(tabs) || !tabs.length) return null;
+  return tabs.find((t) => !isIgnoredCdpUrl(t.url)) || null;
+}
+
+function normalizeSafeUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (/^(javascript|file|data|vbscript):/i.test(trimmed)) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export async function launchDebugChrome(startUrl = 'https://mail.google.com') {
   if (process.platform !== 'win32') return { ok: false, error: 'Win32 Chrome launcher only' };
+  const safeUrl = normalizeSafeUrl(startUrl) || 'https://mail.google.com';
+  const existing = await probeCdp(350);
+  if (existing.available) {
+    return { ok: true, alreadyRunning: true, port: CDP_PORT, tabs: existing.tabs.length, url: safeUrl };
+  }
   const exe = CHROME_CANDIDATES.find((p) => p && fs.existsSync(p));
   if (!exe) return { ok: false, error: 'Chrome/Edge not found' };
   const profileDir = path.join(os.homedir(), '.kili-chrome-pilot');
@@ -57,12 +90,12 @@ export function launchDebugChrome(startUrl = 'https://mail.google.com') {
         `--user-data-dir=${profileDir}`,
         '--no-first-run',
         '--no-default-browser-check',
-        startUrl,
+        safeUrl,
       ],
       { detached: true, stdio: 'ignore' },
     );
     child.unref();
-    return { ok: true, port: CDP_PORT, exe: path.basename(exe), url: startUrl };
+    return { ok: true, port: CDP_PORT, exe: path.basename(exe), url: safeUrl };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to launch browser' };
   }
@@ -128,7 +161,8 @@ export async function getCdpDomMap(maxItems = 32) {
   const t0 = Date.now();
   const probe = await probeCdp();
   if (!probe.available) return { ok: false, elements: [], url: '', title: '', ms: Date.now() - t0 };
-  const page = probe.tabs.find((t) => !t.url.startsWith('http://localhost:4173')) || probe.tabs[0];
+  const page = pickBestCdpTab(probe.tabs);
+  if (!page) return { ok: false, elements: [], url: '', title: '', error: 'Only kili/system tab open', ms: Date.now() - t0 };
   try {
     const out = await withPageCdp(page.wsUrl, async (send) => {
       const evalRes = await send('Runtime.evaluate', {
@@ -172,13 +206,16 @@ export async function getCdpDomMap(maxItems = 32) {
 export async function runCdpAction(cmd) {
   const probe = await probeCdp();
   if (!probe.available) return { ok: false, error: 'Chrome debug port not connected (launch via Skydive Pilot).' };
-  const page = probe.tabs.find((t) => !t.url.startsWith('http://localhost:4173')) || probe.tabs[0];
+  const page = pickBestCdpTab(probe.tabs) || (String(cmd.action || '').toLowerCase() === 'cdp_navigate' ? probe.tabs[0] : null);
+  if (!page) return { ok: false, error: 'No non-kili web tab open in Debug Chrome.' };
 
   return withPageCdp(page.wsUrl, async (send) => {
     const action = String(cmd.action || '').toLowerCase();
-    if (action === 'cdp_navigate' && cmd.url) {
-      await send('Page.navigate', { url: String(cmd.url) });
-      return { ok: true, action, url: cmd.url };
+    if (action === 'cdp_navigate') {
+      const safeUrl = normalizeSafeUrl(cmd.url);
+      if (!safeUrl) return { ok: false, error: 'Blocked unsafe or invalid URL' };
+      await send('Page.navigate', { url: safeUrl });
+      return { ok: true, action, url: safeUrl };
     }
     if (action === 'cdp_click') {
       const target = String(cmd.selector || cmd.target || cmd.label || '');

@@ -1177,7 +1177,7 @@ export async function dispatchApi(req, res) {
   }
   if (url.pathname === '/api/skydive/cdp/launch' && req.method === 'POST') {
     const body = await readJson(req).catch(() => ({}));
-    sendJson(res, 200, launchDebugChrome(String(body.url || 'https://mail.google.com')));
+    sendJson(res, 200, await launchDebugChrome(String(body.url || 'https://mail.google.com')));
     return true;
   }
   if (url.pathname === '/api/skydive/tandem' && req.method === 'POST') {

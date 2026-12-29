@@ -6,7 +6,7 @@ interface LaneState {
   eyes?: { ms: number; text: string; ok: boolean };
   gate?: { ms: number; donePct: number; state: string; ok: boolean };
   plan?: { ms: number; model: string; ok: boolean; thought: string; fallback?: boolean };
-  verify?: { execMs: number; totalStepMs: number; changed: boolean };
+  verify?: { execMs: number; totalStepMs: number; changed: boolean; dhashBits?: number };
   escalate?: { nextModel: string; reason: string };
 }
 
@@ -32,9 +32,9 @@ function shortModelName(model?: string) {
 }
 
 /**
- * kili · TANDEM — Speculative Parallel SSE Streaming Computer-Use Pilot Bar:
- * Runs Sense (BitBlt + Win32 UIA + CDP DOM) -> simultaneous Gemma4 Eyes + Clef Gate +
- * Qwen38/GLM5.3 Planner -> Exec -> Verify -> DeepSeek Interactive escalation inside ONE stream.
+ * kili · TANDEM — Fool-Proof Speculative Parallel SSE Pilot Bar:
+ * Sense (dHash BitBlt + Win32 UIA + CDP DOM) -> simultaneous Gemma4 Eyes + Clef Gate +
+ * Qwen38/GLM5.3 Planner -> validated Exec -> perceptual Verify -> DeepSeek escalation.
  */
 export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
   const [cdpReady, setCdpReady] = useState(false);
@@ -59,6 +59,14 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
     }
   }, []);
 
+  const stopTandem = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    setStatus('Stopped — controls released');
+    void fetch('/api/jarvis/stop', { method: 'POST', credentials: 'include' }).catch(() => {});
+  }, []);
+
   useEffect(() => {
     void checkCdp();
     return () => {
@@ -66,28 +74,44 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
     };
   }, [checkCdp]);
 
+  // Global Esc panic stop while Tandem is streaming
+  useEffect(() => {
+    if (!running) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        stopTandem();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [running, stopTandem]);
+
   const launchChrome = async () => {
     setStatus('Launching Debug Chrome…');
-    await fetch('/api/skydive/cdp/launch', {
-      method: 'POST',
-      credentials: 'include',
-      headers: authHdrs(),
-      body: JSON.stringify({ url: 'https://mail.google.com' }),
-    });
-    window.setTimeout(() => void checkCdp(), 1800);
-    setStatus('Chrome ready on port 9222');
+    try {
+      const res = await fetch('/api/skydive/cdp/launch', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHdrs(),
+        body: JSON.stringify({ url: 'https://mail.google.com' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; alreadyRunning?: boolean; error?: string };
+      if (!data.ok) {
+        setStatus(data.error || 'Could not launch Chrome');
+        return;
+      }
+      setStatus(data.alreadyRunning ? 'Debug Chrome already connected' : 'Chrome launching on port 9222…');
+      window.setTimeout(() => void checkCdp(), 1600);
+    } catch {
+      setStatus('Network error launching Chrome');
+    }
   };
 
-  const stopTandem = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setRunning(false);
-    setStatus('Stopped');
-  };
-
-  const runTandem = async () => {
-    const cleanGoal = goal.trim();
+  const runTandem = async (overrideGoal?: string) => {
+    const cleanGoal = (overrideGoal ?? goal).trim();
     if (!cleanGoal || running) return;
+    if (overrideGoal) setGoal(overrideGoal);
 
     abortRef.current?.abort();
     const ctrl = new AbortController();
@@ -99,7 +123,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
     setLanes({});
     setEvents([]);
     setStepLabel('S1');
-    setStatus('Streaming parallel lanes…');
+    setStatus('Streaming parallel lanes… (Esc to stop)');
 
     const pushLog = (line: string) => {
       setEvents((prev) => [...prev.slice(-11), line]);
@@ -124,6 +148,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
+      let sawDone = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -139,6 +164,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
           let evName = 'message';
           const dataLines: string[] = [];
           for (const line of rawFrame.split('\n')) {
+            if (line.startsWith(':')) continue; // SSE keepalive comment
             if (line.startsWith('event:')) evName = line.slice(6).trim();
             else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
           }
@@ -191,7 +217,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             const thought = String(payload.thought || '');
             const fallback = Boolean(payload.fallback);
             setLanes((prev) => ({ ...prev, plan: { ms, model, ok, thought, fallback } }));
-            pushLog(`plan ${shortModelName(model)}${fallback ? ' (fb)' : ''} ${ms}ms · ${thought || (ok ? 'ok' : 'parse miss')}`);
+            pushLog(`plan ${shortModelName(model)}${fallback ? ' (fb)' : ''} ${ms}ms · ${thought || (ok ? 'ok' : String(payload.error || 'parse miss'))}`);
           } else if (evName === 'exec') {
             const action = String(payload.action || '');
             const ok = Boolean(payload.ok);
@@ -201,8 +227,9 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             const execMs = Number(payload.execMs || 0);
             const totalStepMs = Number(payload.totalStepMs || 0);
             const changed = Boolean(payload.changed);
-            setLanes((prev) => ({ ...prev, verify: { execMs, totalStepMs, changed } }));
-            pushLog(`verify ${changed ? 'changed' : 'no-diff'} · exec ${execMs}ms · step ${totalStepMs}ms`);
+            const dhashBits = typeof payload.dhashBits === 'number' ? payload.dhashBits : undefined;
+            setLanes((prev) => ({ ...prev, verify: { execMs, totalStepMs, changed, dhashBits } }));
+            pushLog(`verify ${changed ? 'Δ changed' : 'no-Δ'}${dhashBits !== undefined ? ` (${dhashBits}b)` : ''} · exec ${execMs}ms · step ${totalStepMs}ms`);
           } else if (evName === 'escalate') {
             const nextModel = String(payload.nextModel || 'deepseekv4.1-flash-1017-interactive');
             const reason = String(payload.reason || 'retry');
@@ -210,13 +237,18 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             setStatus(`Escalating → ${shortModelName(nextModel)} (${reason})`);
             pushLog(`escalate → ${shortModelName(nextModel)} (${reason})`);
           } else if (evName === 'done') {
+            sawDone = true;
             const msg = String(payload.message || 'Done.');
             const reason = String(payload.reason || 'completed');
             setStatus(`${reason}: ${msg}`);
-            pushLog(`done · ${msg}`);
+            pushLog(`done (${reason}) · ${msg}`);
             if (msg && msg !== lastEyesTextRef.current) onSpeak(msg);
           }
         }
+      }
+
+      if (!sawDone && !ctrl.signal.aborted) {
+        setStatus('Stream ended unexpectedly — retry or check server log.');
       }
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
@@ -242,7 +274,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
   return (
     <div className="rail-card" style={{ borderColor: '#157a41', background: '#f4f7f5' }}>
       <div className="rail-card-head">
-        <span className="section-label">KILI · TANDEM STREAM</span>
+        <span className="section-label">KILI · TANDEM ({policy.toUpperCase()})</span>
         <span className={`win-dot ${cdpReady ? 'is-on' : ''}`}>
           {cdpReady ? 'CDP 9222 Live' : running ? stepLabel : 'UIA + Vision'}
         </span>
@@ -250,10 +282,18 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         <button type="button" className="btn-ghost-xs" onClick={() => void launchChrome()}>
-          {cdpReady ? 'Reconnect Chrome' : 'Launch Debug Chrome'}
+          {cdpReady ? 'Chrome Live' : 'Launch Debug Chrome'}
         </button>
         <button type="button" className="btn-ghost-xs" onClick={() => void checkCdp()}>
           Refresh
+        </button>
+        <button
+          type="button"
+          className="btn-ghost-xs"
+          disabled={running}
+          onClick={() => void runTandem('Describe what is open on screen and do not click anything.')}
+        >
+          Safe Test
         </button>
         {lanes.sense && (
           <span style={badgeStyle(true)}>Sense {lanes.sense.ms}ms</span>
@@ -298,7 +338,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
         </span>
         {lanes.verify && (
           <span style={badgeStyle(lanes.verify.changed, !lanes.verify.changed)}>
-            Verify · {lanes.verify.changed ? 'Δ ok' : 'no-Δ'} {lanes.verify.totalStepMs}ms
+            Verify · {lanes.verify.changed ? 'Δ ok' : 'no-Δ'}{lanes.verify.dhashBits !== undefined ? ` ${lanes.verify.dhashBits}b` : ''} {lanes.verify.totalStepMs}ms
           </span>
         )}
         {lanes.escalate && (
@@ -318,7 +358,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
             display: 'flex',
             flexDirection: 'column',
             gap: 2,
-            maxHeight: 112,
+            maxHeight: 118,
             overflowY: 'auto',
             fontFamily: 'var(--mono)',
             fontSize: 10,

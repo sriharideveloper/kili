@@ -294,9 +294,17 @@ def handle_capture(cmd: dict) -> dict:
     img = fast_bitblt_grab()
     orig_w, orig_h = img.size
 
-    # Tiny 32x18 thumbnail hash for zero-lag idle change detection
+    # Tiny 32x18 thumbnail hash + 8x8 perceptual dHash (resolution & quality independent!)
     tiny = img.resize((32, 18)).tobytes()
     curr_hash = hashlib.md5(tiny).hexdigest()
+    g = img.resize((9, 8)).convert("L")
+    px = list(g.getdata())
+    bits = 0
+    for row in range(8):
+        base = row * 9
+        for col in range(8):
+            bits = (bits << 1) | (1 if px[base + col] > px[base + col + 1] else 0)
+    dhash = f"{bits:016x}"
     cx, cy = get_cursor_pos()
     fg_title = get_foreground_title()
 
@@ -304,6 +312,8 @@ def handle_capture(cmd: dict) -> dict:
         return {
             "ok": True,
             "unchanged": True,
+            "thumbHash": curr_hash,
+            "dHash": dhash,
             "screenWidth": orig_w,
             "screenHeight": orig_h,
             "windowTitle": fg_title,
@@ -333,6 +343,8 @@ def handle_capture(cmd: dict) -> dict:
     return {
         "ok": True,
         "unchanged": False,
+        "thumbHash": curr_hash,
+        "dHash": dhash,
         "imageBase64": base64.b64encode(buf.getvalue()).decode("ascii"),
         "mimeType": "image/jpeg",
         "width": img_out.size[0],
