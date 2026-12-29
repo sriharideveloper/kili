@@ -219,6 +219,14 @@ export async function getUiTree(limit = 32) {
   return sendHelper({ cmd: 'ui_tree', limit }, 2500);
 }
 
+export async function listWindows(limit = 16) {
+  return sendHelper({ cmd: 'list_windows', limit }, 2000);
+}
+
+export async function focusWindow(query) {
+  return sendHelper({ cmd: 'focus_window', query: String(query || '').slice(0, 80) }, 2500);
+}
+
 export async function runDesktopAction(actionPayload) {
   return sendHelper(actionPayload, 8000);
 }

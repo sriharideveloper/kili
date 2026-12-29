@@ -27,11 +27,14 @@ import { getCdpDomMap, runCdpAction } from './cdpDriver.mjs';
 import {
   captureDesktop,
   clearDesktopOverlay,
+  focusWindow,
   getUiTree,
+  listWindows,
   pushDesktopOverlay,
   runDesktopAction,
 } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext, rememberFact } from './memoryStore.mjs';
+import { suggestAppsForGoal } from './osCatalog.mjs';
 import { recordAudit } from './safetyNet.mjs';
 import {
   checkCredentialPrompt,
@@ -53,6 +56,7 @@ const ALLOWED_ACTIONS = new Set([
   'hotkey',
   'scroll',
   'open_app',
+  'focus_window',
   'open_url',
   'open_ide',
   'search_web',
@@ -191,6 +195,7 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
   if (action === 'left_click') action = 'click';
   if (action === 'press_hotkey') action = 'hotkey';
   if (action === 'launch_app') action = 'open_app';
+  if (action === 'switch_window' || action === 'activate_window') action = 'focus_window';
   if (action === 'write_code' || action === 'create_file' || action === 'save_file') action = 'write_file';
   if (action === 'draw' || action === 'paint' || action === 'draw_paint') action = 'draw_in_paint';
   if (action === 'compose_email' || action === 'email') action = 'draft_email';
@@ -223,6 +228,12 @@ function sanitizeAction(raw, { hasCdp, activeWindowTitle }) {
     const app = String(raw.app || raw.target || '').trim().slice(0, 64);
     if (!app) return { ok: false, reason: 'missing_app' };
     return { ok: true, action: { action, app } };
+  }
+
+  if (action === 'focus_window') {
+    const target = String(raw.target || raw.title || raw.app || raw.label || '').trim().slice(0, 80);
+    if (!target) return { ok: false, reason: 'missing_window' };
+    return { ok: true, action: { action, target } };
   }
 
   if (action === 'open_ide') {
@@ -505,6 +516,10 @@ async function execAction(act) {
   const t = String(act?.action || '').toLowerCase();
   if (t === 'cdp_click' || t === 'cdp_type' || t === 'cdp_navigate') return { result: await runCdpAction(act), artifact: null };
   if (t === 'open_app') return { result: await executeOpenApp(String(act.app || act.target || '')), artifact: null };
+  if (t === 'focus_window') {
+    const r = await focusWindow(String(act.target || act.title || act.app || ''));
+    return { result: { ...r, summary: r.ok ? `Focused ${r.title}` : r.error }, artifact: null };
+  }
   if (t === 'open_url') return { result: await executeOpenUrl(String(act.url || ''), act.browser || 'chrome'), artifact: null };
   if (t === 'open_ide') return { result: await executeOpenInIde({ filename: act.filename, ide: act.ide }), artifact: null };
   if (t === 'search_web') {
@@ -543,6 +558,7 @@ function actionSig(act) {
   const a = String(act?.action || '').toLowerCase();
   if (COORD_ACTIONS.has(a)) return `${a}(${Math.round(Number(act.x) / 12) * 12},${Math.round(Number(act.y) / 12) * 12})`;
   if (a === 'open_app') return `open_app:${String(act.app || '').toLowerCase()}`;
+  if (a === 'focus_window') return `focus:${String(act.target || '').toLowerCase()}`;
   if (a === 'open_url' || a === 'cdp_navigate') return `${a}:${String(act.url || '').toLowerCase()}`;
   if (a === 'search_web') return `search:${String(act.query || '').toLowerCase().slice(0, 30)}`;
   if (a === 'write_file') return `file:${String(act.filename || '').toLowerCase()}`;
@@ -647,37 +663,35 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
     const stepNotes = [];
     let missionSteps = [];
     let stuckEscalated = false;
+    let deepEscalated = false;
 
     const systemPrompt = [
-      'You are kili TANDEM — a hyperintelligent Windows desktop & business AI Chief of Staff.',
-      'Be smart: ALWAYS pick the FASTEST, CLEANEST, MOST RELIABLE tool instead of fragile mouse clicks!',
-      'POWER TOOLS (preferred over clicking!):',
-      '- write_file: Build polished HTML reports/calculators/dashboards, .csv spreadsheets (opens straight in Microsoft Excel!), Markdown notes, or Python code straight into workspace and open live. ALWAYS use this for "excel/sheet/table/build/make/create/compare/report/calculator".',
-      '- draw_in_paint: Render crisp Pillow Python artwork (set pythonScript saving to OUT_PATH) into a PNG and open it directly in MS Paint! ALWAYS use this when asked to "draw X in Paint".',
-      '- draft_email: Pre-fill a complete Gmail compose draft (to, subject, body). Never auto-send.',
-      '- search_web: Open a live Google search query in Chrome (and set done:true when the user just asked to show/find/search!).',
-      '- remember: Save any lasting user preference/business detail ("always use Chrome", "my shop name is...").',
-      '- open_app / open_url / open_ide: Launch apps (use excel, word, powerpoint, mspaint, chrome, vscode, notepad, calculator), URLs, or VS Code directly (NEVER click taskbar icons!).',
-      '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are listed.',
-      '- click / double_click / right_click / type / hotkey / scroll: Only when needed on visible GUI targets (exact normalized coords 2..998; omit x/y if unsure, never guess center).',
-      'MODE:',
-      '- Set "intent":"answer" for ANY question, joke, recipe, banter, explanation, invoice/email check, or screen description — give a warm, witty, genuinely helpful answer in the EXACT SAME LANGUAGE the user spoke (Malayalam -> Malayalam, Hindi -> Hindi, English -> English!) inside "answer" and leave "actions":[]! NEVER say "no computer action needed" without actually answering!',
-      '- Set "intent":"create" when creating a file, drawing in Paint, drafting an email, saving memory, or searching.',
-      '- Set "intent":"automate" when controlling apps/browser.',
-      'RULES: NEVER target kili itself (localhost:4173 / 127.0.0.1:4173). NEVER repeat ALREADY TRIED actions. After search_web or open_url satisfies the request, set done:true immediately (do NOT keep clicking random pixels!). On step 1 of multi-step goals, return 2-4 crisp strings in "subgoals".',
+      'You are kili — a general-purpose Windows desktop & web AI agent.',
+      'Navigate ANY open window, installed app, or web page using these universal primitives:',
+      '- focus_window: Bring ANY already-open window from OPEN WINDOWS to the front before typing or clicking in it.',
+      '- open_app: Launch ANY installed app on the PC (auto-discovers Start Menu shortcuts). Raw shells (cmd/PowerShell) are blocked.',
+      '- open_url / search_web: Navigate directly in Chrome or open Google Search.',
+      '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are present.',
+      '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction on visible targets (exact normalized coords 2..998; omit x/y if unsure).',
+      '- write_file: Create real files (.html, .csv which opens in Excel, .md, .py) in agent_workspace/.',
+      '- draft_email / draw_in_paint / remember / open_ide: General productivity helpers.',
+      'Set "intent":"answer" for questions, jokes, explanations, or screen checks — answer warmly & directly in the EXACT SAME language the user spoke, with actions:[].',
+      'If a screen is visually dense or you need deeper spatial reasoning before acting, set "need_deep":true and actions:[].',
+      'NEVER target kili itself (localhost:4173 / 127.0.0.1:4173). NEVER repeat ALREADY TRIED actions. Once the request is satisfied, set done:true.',
       'Return ONLY raw JSON:',
-      '{"intent":"answer|create|automate","thought":"brief factual line","spoken":"6-12 word natural spoken update in user language","answer":"rich helpful reply in user language when intent=answer","subgoals":[],"done":false,"risk":"safe|confirm","cursor":{"label":""},"actions":[{"action":"write_file|draw_in_paint|draft_email|search_web|remember|open_app|open_url|open_ide|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|wait","filename":"","content":"","pythonScript":"","to":"","subject":"","body":"","query":"","fact":"","selector":"","label":"","text":"","url":"","app":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
+      '{"intent":"answer|create|automate","need_deep":false,"thought":"brief factual line","spoken":"short natural reply in user language","answer":"full reply in user language when intent=answer","subgoals":[],"done":false,"risk":"safe|confirm","cursor":{"label":""},"actions":[{"action":"focus_window|open_app|open_url|search_web|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|write_file|draft_email|draw_in_paint|remember|open_ide|wait","target":"","app":"","url":"","query":"","selector":"","label":"","text":"","filename":"","content":"","pythonScript":"","to":"","subject":"","body":"","fact":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
     ].join('\n');
 
     for (let step = 1; step <= maxSteps && !aborted; step++) {
       const stepT0 = Date.now();
       sseWrite(res, 'step_start', { step, maxSteps });
 
-      // LANE 1: Parallel fast sensing
+      // LANE 1: Parallel fast sensing (CDP + UIA + open windows + BitBlt)
       const senseT0 = Date.now();
-      const [cdpDom, uiTree, cap] = await Promise.all([
+      const [cdpDom, uiTree, winRes, cap] = await Promise.all([
         getCdpDomMap(30).catch(() => ({ ok: false, elements: [], url: '', title: '', ms: 0 })),
         getUiTree(28).catch(() => ({ ok: false, title: '', controls: [], ms: 0 })),
+        listWindows(12).catch(() => ({ ok: false, windows: [] })),
         captureDesktop({ maxWidth: 1280, quality: 66 }).catch(() => ({ ok: false })),
       ]);
       if (aborted) break;
@@ -687,6 +701,8 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       const preTitle = uiTree.title || cap?.windowTitle || '';
       const preCdpUrl = cdpDom.url || '';
       const hasCdp = Boolean(cdpDom.ok && cdpDom.elements.length >= 4);
+      const openWins = Array.isArray(winRes?.windows) ? winRes.windows.map((w) => `${w.active ? '*' : ''}${w.title}`) : [];
+      const appHints = suggestAppsForGoal(goal, 6);
 
       sseWrite(res, 'sense', {
         step,
@@ -716,21 +732,23 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         memTurns.length ? `RECENT MEMORY:\n${memTurns.join('\n')}` : '',
         stepNotes.length ? `ALREADY TRIED:\n${stepNotes.map((n, i) => `${i + 1}. ${n}`).join('\n')}` : '',
         `ACTIVE WINDOW: "${preTitle || 'unknown'}"`,
+        openWins.length ? `OPEN WINDOWS (* = active): ${openWins.join(' | ')}` : '',
+        appHints.length ? `MATCHING INSTALLED APPS: ${appHints.join(', ')}` : '',
         hasCdp ? `CHROME CDP (${preCdpUrl}):\n${JSON.stringify(cdpDom.elements.slice(0, 26))}` : 'CHROME CDP: not connected.',
         uiTree.ok && uiTree.controls.length ? `WIN32 CONTROLS:\n${JSON.stringify(uiTree.controls.slice(0, 20))}` : '',
       ]
         .filter(Boolean)
         .join('\n\n');
 
-      // LANES 2, 3, 4: TRUE SPECULATIVE PARALLEL INFERENCE!
-      // Use ultra-fast gemma4 (~500ms) for conversational Q&A/banter so replies feel instant!
+      // LANES 2, 3, 4: GENERAL 2-SPEED SPECULATIVE PARALLEL INFERENCE!
+      // Step 1 uses blazing-fast gemma4 (~600-850ms); auto-escalates to qwen38-27b -> deepseek-interactive on uncertainty or stall!
       const primaryModel = stuckEscalated
         ? 'deepseekv4.1-flash-1017-interactive'
-        : questionHint
-          ? 'gemma4'
-          : hasCdp
+        : deepEscalated
+          ? 'qwen38-27b'
+          : hasCdp && !questionHint
             ? 'glm5.3-flash'
-            : 'qwen38-27b';
+            : 'gemma4';
 
       const eyesPromise = cap?.imageBase64
         ? runGemmaEyes(apiKey, cap.imageBase64, goal, streamAbort.signal).then((e) => {
@@ -818,6 +836,13 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         sseWrite(res, 'mission', { steps: missionSteps, activeIndex: 0 });
       } else if (missionSteps.length > 0) {
         sseWrite(res, 'mission', { steps: missionSteps, activeIndex: Math.min(step - 1, missionSteps.length - 1) });
+      }
+
+      // If fast model requested deeper spatial reasoning, seamlessly escalate to qwen38-27b once!
+      if (parsed.need_deep && !deepEscalated && !stuckEscalated && cap?.imageBase64) {
+        deepEscalated = true;
+        sseWrite(res, 'escalate', { step, nextModel: 'qwen38-27b', reason: 'need_deep' });
+        continue;
       }
 
       // Direct Hyperintelligent Answer path (never moves mouse!)
@@ -917,7 +942,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
           didExecuteInput = true;
           needsScreenVerify = true;
         }
-        if (['open_app', 'open_url', 'cdp_navigate', 'search_web', 'draft_email', 'open_ide'].includes(act.action)) {
+        if (['open_app', 'focus_window', 'open_url', 'cdp_navigate', 'search_web', 'draft_email', 'open_ide'].includes(act.action)) {
           openedSomething = true;
           needsScreenVerify = true;
         }

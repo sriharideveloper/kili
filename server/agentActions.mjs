@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findInstalledApp } from './osCatalog.mjs';
 import { isShellApp } from './secretGuard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -318,7 +319,21 @@ export async function executeOpenApp(appKey, browser = 'default') {
   }
   const entry = APP_MAP[rawKey] || APP_MAP[key];
   if (!entry) {
-    return { ok: false, summary: `Unknown app "${rawKey}". Installed browsers: ${detectInstalledTools().browsers.join(', ')}` };
+    // Universal fallback: discover & launch ANY installed Windows Start Menu app automatically!
+    const found = findInstalledApp(rawKey);
+    if (found && found.path && !isShellApp(found.name)) {
+      const out = await openExternal(found.path, 'default');
+      return {
+        ok: out.ok,
+        action: 'open_app',
+        target: found.name,
+        summary: out.ok ? `Launched ${found.name}` : `Failed to launch ${found.name}`,
+      };
+    }
+    return {
+      ok: false,
+      summary: `App "${rawKey}" not found in Start Menu or APP_MAP.`,
+    };
   }
   if (entry.kind === 'url') {
     const out = await openExternal(entry.target, browser);

@@ -11,8 +11,9 @@
  */
 import { executeDrawInPaint, executeOpenApp, executeOpenUrl, executeSearchWeb, executeWriteCode } from './agentActions.mjs';
 import { getCdpDomMap, probeCdp, runCdpAction } from './cdpDriver.mjs';
-import { captureDesktop, getUiTree, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
+import { captureDesktop, focusWindow, getUiTree, listWindows, pushDesktopOverlay, runDesktopAction } from './desktopDriver.mjs';
 import { appendTurn, getMemoryContext } from './memoryStore.mjs';
+import { suggestAppsForGoal } from './osCatalog.mjs';
 import { recordAudit } from './safetyNet.mjs';
 import {
   checkCredentialPrompt,
@@ -96,6 +97,10 @@ async function executeSingleAction(act) {
   }
   if (type === 'open_app') {
     return executeOpenApp(String(act.app || act.target || ''));
+  }
+  if (type === 'focus_window') {
+    const r = await focusWindow(String(act.target || act.title || act.app || ''));
+    return { ...r, summary: r.ok ? `Focused ${r.title}` : r.error };
   }
   if (type === 'open_url') {
     return executeOpenUrl(String(act.url || ''), act.browser || 'chrome');
@@ -191,14 +196,17 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const memory = getMemoryContext();
   if (history.length === 0) appendTurn('user', `[Skydive] ${goal}`);
 
-  // 1) Parallel ultra-fast perception: CDP DOM (~20ms) + Win32 UI tree (~15ms) + BitBlt capture (~45ms)
+  // 1) Parallel ultra-fast perception: CDP DOM + Win32 UI tree + open windows + BitBlt capture
   const tPer = Date.now();
-  const [cdpDom, uiTree, cap] = await Promise.all([
+  const [cdpDom, uiTree, winRes, cap] = await Promise.all([
     getCdpDomMap(30).catch(() => ({ ok: false, elements: [], url: '', title: '', ms: 0 })),
     process.platform === 'win32' ? getUiTree(32).catch(() => ({ ok: false, title: '', controls: [], ms: 0 })) : Promise.resolve({ ok: false, title: '', controls: [], ms: 0 }),
+    process.platform === 'win32' ? listWindows(12).catch(() => ({ ok: false, windows: [] })) : Promise.resolve({ ok: false, windows: [] }),
     process.platform === 'win32' ? captureDesktop({ maxWidth: 1280, quality: 68 }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false }),
   ]);
   const perceptionMs = Date.now() - tPer;
+  const openWins = Array.isArray(winRes?.windows) ? winRes.windows.map((w) => `${w.active ? '*' : ''}${w.title}`) : [];
+  const appHints = suggestAppsForGoal(goal, 6);
 
   // Skip screenshot ONLY when real Chrome CDP DOM elements are live (100% exact web selectors).
   // For normal Chrome, Paint, VS Code, or desktop apps, ALWAYS attach the live BitBlt screenshot so it can actually SEE!
@@ -207,26 +215,20 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const attachVision = !hasRichCdp && Boolean(cap?.ok && cap?.imageBase64);
 
   const systemPrompt = [
-    'You are kili Skydive v2 — a calm, surgical, high-precision computer-use agent.',
-    'STRICT PRIORITY ORDER:',
-    '1. If Chrome CDP DOM elements are listed, use EXACT cdp_click / cdp_type / cdp_navigate with those selectors/labels.',
-    '2. For launching websites/searches/apps ("open gmail", "open excel", "open word", "open paint", "hackathons in Kochi"), ALWAYS use open_url, search_web, or open_app (use excel, word, powerpoint, mspaint, chrome, vscode, notepad) — NEVER click taskbar pixels!',
-    '3. For Excel / spreadsheet / table requests ("put it in an Excel sheet", "make a CSV"), ALWAYS use write_file with a .csv filename and complete CSV rows — it opens straight in Microsoft Excel automatically!',
-    '4. For drawing requests ("draw Ronaldo in MS Paint"), ALWAYS use draw_in_paint with a complete Pillow pythonScript saving to OUT_PATH — never click random canvas points!',
-    '5. For jokes, recipes, banter, or questions in ANY language (Malayalam, Hindi, Hinglish, Tamil, English), ANSWER DIRECTLY, warmly, and punchily in the SAME LANGUAGE inside "spoken" and set done:true, actions:[].',
-    '6. Once open_url, search_web, write_file, or open_app satisfies the request, set done:true immediately — do NOT follow up with random clicks!',
-    '7. NEVER invent random click coordinates or target kili itself (localhost:4173).',
+    'You are kili — a general-purpose Windows desktop & web AI agent.',
+    'Navigate ANY open window, installed app, or web page using these universal primitives:',
+    '- focus_window: Bring ANY already-open window from OPEN WINDOWS to the front before typing/clicking inside it.',
+    '- open_app: Launch ANY installed app on the PC (auto-discovers Start Menu shortcuts). Raw shells (cmd/PowerShell) are blocked.',
+    '- open_url / search_web: Navigate directly in Chrome or Google Search.',
+    '- cdp_click / cdp_type / cdp_navigate: Exact DOM automation when CHROME CDP ELEMENTS are present.',
+    '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction on visible targets (exact normalized coords 2..998).',
+    '- write_file: Create real files (.html, .csv which opens in Excel, .md, .py).',
+    '- draw_in_paint: Render artwork PNG via Pillow pythonScript (saving to OUT_PATH) and open in MS Paint.',
+    'For jokes, banter, explanations, or questions in ANY language, reply directly and naturally in the SAME LANGUAGE inside "spoken" with done:true, actions:[].',
+    'Set "need_deep":true if you need a stronger model for dense spatial reasoning.',
+    'NEVER target kili itself (localhost:4173). After launching/creating/searching satisfies the request, set done:true immediately.',
     'Return ONLY raw JSON:',
-    '{',
-    '  "thought": "1 short crisp factual sentence",',
-    '  "spoken": "Direct crisp natural voice reply in the SAME language the user spoke",',
-    '  "done": false,',
-    '  "risk": "safe | confirm",',
-    '  "cursor": null,',
-    '  "actions": [',
-    '    {"action":"cdp_click|cdp_type|cdp_navigate|click|type|hotkey|open_app|open_url|search_web|write_file|draw_in_paint|wait", "selector":"", "label":"", "text":"", "query":"", "url":"", "app":"", "filename":"", "content":"", "pythonScript":"", "browser":"chrome", "x":500, "y":500, "pressEnter":false, "keys":[], "ms":300}',
-    '  ]',
-    '}',
+    '{"need_deep":false,"thought":"1 short factual line","spoken":"Direct crisp voice reply in user language","done":false,"risk":"safe|confirm","cursor":null,"actions":[{"action":"focus_window|open_app|open_url|search_web|cdp_click|cdp_type|cdp_navigate|click|double_click|right_click|type|hotkey|scroll|write_file|draw_in_paint|wait","target":"","app":"","url":"","query":"","selector":"","label":"","text":"","filename":"","content":"","pythonScript":"","browser":"chrome","pressEnter":false,"keys":[],"amount":-480,"ms":300}]}',
   ].join('\n');
 
   const memTurns = (memory.recentTurns || []).slice(-8).map((t) => `${t.role === 'user' ? 'User' : 'kili'}: ${String(t.text || '').slice(0, 140)}`);
@@ -236,6 +238,8 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
     memTurns.length ? `RECENT CONVERSATION MEMORY (do NOT forget earlier context!):\n${memTurns.join('\n')}` : '',
     history.length ? `THIS RUN'S PREVIOUS STEPS (do NOT repeat an identical action that already ran!):\n${history.map((h, i) => `${i + 1}. ${h}`).join('\n')}` : '',
     `ACTIVE WINDOW: "${uiTree.title || cap?.windowTitle || 'unknown'}"`,
+    openWins.length ? `OPEN WINDOWS (* = active): ${openWins.join(' | ')}` : '',
+    appHints.length ? `MATCHING INSTALLED APPS: ${appHints.join(', ')}` : '',
     cdpDom.ok
       ? `CHROME CDP PAGE: "${cdpDom.title}" (${cdpDom.url})\nELEMENTS:\n${JSON.stringify(cdpDom.elements.slice(0, 26))}`
       : 'CHROME CDP: not connected (use open_url / open_app / Win32 controls or vision).',
@@ -251,8 +255,8 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
   const tPlan = Date.now();
   let planned = await callPlanner(apiKey, systemPrompt, userPrompt, attachVision ? cap.imageBase64 : null, preferredModel);
   let parsed = parseJson(planned.raw);
-  // Graceful upgrade to qwen38-27b if gemma4 returned malformed/empty JSON
-  if (!parsed && attachVision && planned.model !== 'qwen38-27b') {
+  // Graceful upgrade to qwen38-27b if gemma4 returned malformed JSON OR signaled need_deep
+  if ((!parsed || parsed.need_deep) && attachVision && planned.model !== 'qwen38-27b') {
     planned = await callPlanner(apiKey, systemPrompt, userPrompt, cap.imageBase64, 'precise');
     parsed = parseJson(planned.raw);
   }
@@ -322,7 +326,7 @@ export async function runHybridSkydiveStep({ apiKey, body }) {
         await new Promise((r) => setTimeout(r, 1100));
       }
       const r = await executeSingleAction(act).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : 'exec error' }));
-      if (act.action === 'open_app' || act.action === 'open_url' || act.action === 'search_web') {
+      if (act.action === 'open_app' || act.action === 'focus_window' || act.action === 'open_url' || act.action === 'search_web') {
         justOpened = true;
       }
       const sig = act.action === 'click' || act.action === 'double_click' || act.action === 'right_click'

@@ -564,6 +564,90 @@ def handle_ui_tree(cmd: dict) -> dict:
     return {"ok": True, "title": title, "controls": controls, "ms": ms}
 
 
+def handle_list_windows(cmd: dict) -> dict:
+    """Returns all visible titled top-level windows in ~1ms so the agent can navigate across apps."""
+    limit = max(5, min(30, int(cmd.get("limit", 16))))
+    fg = user32.GetForegroundWindow()
+    windows: list[dict] = []
+    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _lparam):
+        if len(windows) >= limit:
+            return False
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(min(length + 1, 100))
+        user32.GetWindowTextW(hwnd, buf, len(buf))
+        title = buf.value.strip()
+        if not title or title in ("Program Manager", "Windows Input Experience", "Settings", "NVIDIA GeForce Overlay"):
+            return True
+        rect = RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            if (rect.right - rect.left) < 120 or (rect.bottom - rect.top) < 80:
+                return True
+        windows.append({"hwnd": int(hwnd), "title": title[:80], "active": hwnd == fg})
+        return True
+
+    try:
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    except Exception:
+        pass
+    return {"ok": True, "windows": windows}
+
+
+def handle_focus_window(cmd: dict) -> dict:
+    """Restores and focuses any open top-level window matching query substring."""
+    query = str(cmd.get("query", "")).strip().lower()
+    if not query:
+        return {"ok": False, "error": "Missing window query"}
+    target_hwnd = None
+    target_title = ""
+    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _lparam):
+        nonlocal target_hwnd, target_title
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(min(length + 1, 140))
+        user32.GetWindowTextW(hwnd, buf, len(buf))
+        title = buf.value.strip()
+        low = title.lower()
+        # Never focus kili's own window autonomously!
+        if "localhost:4173" in low or "127.0.0.1:4173" in low or "localhost:5173" in low:
+            return True
+        if query in low:
+            target_hwnd = hwnd
+            target_title = title
+            return False
+        return True
+
+    try:
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    except Exception:
+        pass
+    if not target_hwnd:
+        return {"ok": False, "error": f"No open window matching '{query}'"}
+    try:
+        # SW_RESTORE = 9; tap Alt briefly so Windows allows SetForegroundWindow reliably
+        if user32.IsIconic(target_hwnd):
+            user32.ShowWindow(target_hwnd, 9)
+        else:
+            user32.ShowWindow(target_hwnd, 5)
+        send_vk(0x12, False)
+        send_vk(0x12, True)
+        user32.SetForegroundWindow(target_hwnd)
+        time.sleep(0.12)
+        return {"ok": True, "title": target_title[:80]}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def main() -> None:
     for line in sys.stdin:
         line = line.strip()
@@ -579,6 +663,10 @@ def main() -> None:
                 res = handle_crop(cmd)
             elif cmd.get("cmd") == "ui_tree":
                 res = handle_ui_tree(cmd)
+            elif cmd.get("cmd") == "list_windows":
+                res = handle_list_windows(cmd)
+            elif cmd.get("cmd") == "focus_window":
+                res = handle_focus_window(cmd)
             elif cmd.get("cmd") == "ping":
                 sw, sh = get_screen_size()
                 res = {"ok": True, "screenWidth": sw, "screenHeight": sh}
