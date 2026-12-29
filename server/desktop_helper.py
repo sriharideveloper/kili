@@ -329,7 +329,7 @@ def handle_capture(cmd: dict) -> dict:
     ocr_path = ""
     if save_for_ocr:
         global _OCR_TEMP_IDX
-        _OCR_TEMP_IDX = (_OCR_TEMP_IDX + 1) % 3
+        _OCR_TEMP_IDX = (_OCR_TEMP_IDX + 1) % 8
         ocr_path = os.path.join(_OCR_TEMP_DIR, f"skydive_live_ocr_{_OCR_TEMP_IDX}.bmp")
         img.save(ocr_path, format="BMP")
 

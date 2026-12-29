@@ -75,6 +75,24 @@ const ALLOWED_ACTIONS = new Set([
 ]);
 const COORD_ACTIONS = new Set(['click', 'double_click', 'right_click', 'move']);
 const _recentGoals = new Map();
+let _persistedStitchNotes = [];
+let _persistedStitchTs = 0;
+
+function getSharedStitchNotes() {
+  if (Date.now() - _persistedStitchTs > 5 * 60 * 1000) {
+    _persistedStitchNotes = [];
+  }
+  return _persistedStitchNotes;
+}
+
+function pushSharedStitchNote(txt) {
+  const clean = String(txt || '').trim().slice(0, 900);
+  if (!clean) return;
+  if (Date.now() - _persistedStitchTs > 5 * 60 * 1000) _persistedStitchNotes = [];
+  _persistedStitchTs = Date.now();
+  _persistedStitchNotes.push(clean);
+  if (_persistedStitchNotes.length > 6) _persistedStitchNotes.shift();
+}
 
 function isAmbientNoiseOrDup(goal) {
   const clean = String(goal || '').trim();
@@ -550,12 +568,26 @@ async function callModelPlan({ apiKey, model, systemPrompt, userPrompt, imageBas
   }
 }
 
+async function runReadScreenOcr() {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cap = await captureDesktop({ maxWidth: 1280, quality: 70, saveForOcr: true }).catch(() => ({ ok: false }));
+    if (!cap?.ok || !cap.ocrPath) {
+      await new Promise((r) => setTimeout(r, 150));
+      continue;
+    }
+    const ocr = await runScreenOcr({ path: cap.ocrPath, sw: cap.screenWidth || 1920, sh: cap.screenHeight || 1080 }).catch(() => ({ ok: false }));
+    if (ocr?.ok && Array.isArray(ocr.elements)) {
+      return { ok: true, elements: ocr.elements, windowTitle: cap.windowTitle || '' };
+    }
+    await new Promise((r) => setTimeout(r, 180));
+  }
+  return { ok: false, elements: [], error: 'OCR unavailable or timed out' };
+}
+
 async function findTextOnScreen(label) {
-  const cap = await captureDesktop({ maxWidth: 1280, quality: 70, saveForOcr: true });
-  if (!cap?.ok || !cap.ocrPath) return { ok: false, error: 'OCR capture failed' };
-  const ocr = await runScreenOcr({ path: cap.ocrPath, sw: cap.screenWidth || 1920, sh: cap.screenHeight || 1080 });
-  if (!ocr?.ok || !Array.isArray(ocr.elements) || !ocr.elements.length) {
-    return { ok: false, error: 'No readable text on screen' };
+  const ocr = await runReadScreenOcr();
+  if (!ocr.ok || !ocr.elements.length) {
+    return { ok: false, error: ocr.error || 'No readable text on screen' };
   }
   const q = String(label || '').toLowerCase().trim();
   let best = null;
@@ -597,12 +629,11 @@ async function execAction(act, ctx = {}) {
     return { result: { ...clickRes, summary: `Clicked "${found.matched}" at (${found.x},${found.y})` }, artifact: null };
   }
   if (t === 'read_screen') {
-    const cap = await captureDesktop({ maxWidth: 1280, quality: 70, saveForOcr: true });
-    if (!cap?.ok || !cap.ocrPath) return { result: { ok: false, error: 'OCR capture failed' }, artifact: null };
-    const ocr = await runScreenOcr({ path: cap.ocrPath, sw: cap.screenWidth || 1920, sh: cap.screenHeight || 1080 });
-    const lines = (ocr?.elements || []).map((e) => String(e.t || '')).filter(Boolean).slice(0, 40);
+    const ocr = await runReadScreenOcr();
+    if (!ocr.ok) return { result: { ok: false, error: ocr.error || 'OCR read failed' }, artifact: null };
+    const lines = ocr.elements.map((e) => String(e.t || '')).filter(Boolean).slice(0, 45);
     const joined = lines.join(' | ').slice(0, 900);
-    if (ctx.addNote && joined) ctx.addNote(`OCR(${cap.windowTitle || 'screen'}): ${joined}`);
+    if (ctx.addNote && joined) ctx.addNote(`OCR(${ocr.windowTitle || 'screen'}): ${joined}`);
     return { result: { ok: true, summary: `Read ${lines.length} text lines` }, artifact: null };
   }
   if (t === 'save_note') {
@@ -754,7 +785,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
     const questionHint = isPureQuestionGoal(goal);
     const executedSigs = new Set();
     const stepNotes = [];
-    const stitchNotes = [];
+    const stitchNotes = [...getSharedStitchNotes()];
     let missionSteps = [];
     let stuckEscalated = false;
     let deepEscalated = false;
@@ -1069,8 +1100,10 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         const { result: r, artifact } = await execAction(act, {
           announce,
           addNote: (txt) => {
-            stitchNotes.push(String(txt).slice(0, 900));
+            const clean = String(txt).slice(0, 900);
+            stitchNotes.push(clean);
             if (stitchNotes.length > 6) stitchNotes.shift();
+            pushSharedStitchNote(clean);
           },
         }).catch((e) => ({
           result: { ok: false, error: e instanceof Error ? e.message : 'exec error' },
@@ -1086,6 +1119,15 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       if (aborted) break;
 
       const hadErr = execResults.some((x) => !x.ok);
+      // Reading/saving notes never changes screen pixels — NEVER trigger false no-Δ escalation!
+      const isReadOnlyBatch = safeActions.every((a) => a.action === 'read_screen' || a.action === 'save_note' || a.action === 'wait');
+      if (isReadOnlyBatch && !hadErr) {
+        const note = `${chosenPlan.model}: ${execResults.map((x) => `${x.action}=ok`).join(', ')}`;
+        stepNotes.push(note);
+        sseWrite(res, 'verify', { step, changed: true, execMs, totalStepMs: Date.now() - stepT0 });
+        stuckEscalated = false;
+        continue;
+      }
 
       // Instant completion for pure create/draft/search/memory commands when all tools succeeded!
       const isCreateBatch =
@@ -1107,8 +1149,9 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         break;
       }
 
-      // Smart settle wait + resolution-independent perceptual dHash verification
-      await new Promise((r) => setTimeout(r, openedSomething ? 900 : 300));
+      // Smart settle wait: Office/desktop apps need ~1.5s to render their window cleanly
+      const appLaunch = safeActions.some((a) => a.action === 'open_app');
+      await new Promise((r) => setTimeout(r, appLaunch ? 1500 : openedSomething ? 900 : 300));
       if (aborted) break;
 
       const [postCap, postCdp] = await Promise.all([

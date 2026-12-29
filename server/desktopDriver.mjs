@@ -192,7 +192,7 @@ export async function runScreenOcr({ path: imgPath, sw, sh }) {
     const timer = setTimeout(() => {
       ocrPending.delete(id);
       resolve({ ok: false, elements: [], timeout: true });
-    }, 4000);
+    }, 6000);
     ocrPending.set(id, { resolve, timer });
     proc.stdin.write(JSON.stringify({ id, path: imgPath, sw, sh }) + '\r\n', 'utf-8');
   });
