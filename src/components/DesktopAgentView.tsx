@@ -258,7 +258,7 @@ export function DesktopAgentView({
                 credentials: 'include',
                 headers: tHdrs,
                 signal: ctrl.signal,
-                body: JSON.stringify({ goal: activeGoal, policy, maxSteps: Math.max(maxSteps, 8) }),
+                body: JSON.stringify({ goal: activeGoal, policy, maxSteps: Math.max(maxSteps, 12) }),
               });
               if (tRes.ok && tRes.body) {
                 const reader = tRes.body.getReader();

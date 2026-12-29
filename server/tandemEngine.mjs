@@ -41,6 +41,7 @@ import { recordAudit } from './safetyNet.mjs';
 import {
   checkCredentialPrompt,
   checkUnsafeAction,
+  isHighImpactLabel,
   isKiliWindow as isSelfWindow,
   isLocalIpPrompt,
 } from './secretGuard.mjs';
@@ -715,6 +716,12 @@ function actionSig(act) {
   return `${a}:${String(act.text || (Array.isArray(act.keys) ? act.keys.join('+') : act.keys) || '').slice(0, 24)}`;
 }
 
+function describeExecAction(act) {
+  const a = String(act?.action || '').toLowerCase();
+  if (COORD_ACTIONS.has(a)) return `${a}(${Math.round(Number(act.x))},${Math.round(Number(act.y))})`;
+  return actionSig(act);
+}
+
 function describeAction(act) {
   const a = String(act?.action || '').toLowerCase();
   if (a === 'hotkey') return `hotkey ${(Array.isArray(act.keys) ? act.keys.join('+') : act.keys)}`;
@@ -771,7 +778,7 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
 
     const goal = String(body.goal || '').trim().slice(0, 700);
     const policy = ['guide', 'ask', 'act'].includes(body.policy) ? body.policy : 'act';
-    const maxSteps = Math.max(1, Math.min(10, Number(body.maxSteps) || 8));
+    const maxSteps = Math.max(1, Math.min(16, Number(body.maxSteps) || 12));
 
     const skipReason = isAmbientNoiseOrDup(goal);
     if (skipReason) {
@@ -823,7 +830,8 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
       '- open_app: Launch ANY installed app on the PC (auto-discovers Start Menu shortcuts). Raw shells (cmd/PowerShell) are blocked.',
       '- open_url / search_web: Navigate directly in Chrome or open Google Search.',
       '- cdp_click / cdp_type / cdp_navigate / cdp_switch_tab: Exact DOM automation & tab switching when Chrome Debug is live.',
-      '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction on visible targets (exact normalized coords 2..998).',
+      '- click / double_click / right_click / type / hotkey / scroll / wait: General GUI interaction. Coordinates MUST be normalized 0..1000 (x: 0=left, 500=center, 1000=right; y: 0=top, 500=middle, 1000=bottom) — NOT image pixels!',
+      '- BATCH input flows in ONE step when obvious: e.g., [click_text("Search..."), wait(200), type("biryani", pressEnter:true)] instead of stopping after clicking the box!',
       '- write_file: Create real files (.html, .csv which opens in Excel, .md, .py) in agent_workspace/.',
       '- draft_email / draw_in_paint / remember / open_ide: General productivity helpers.',
       'ALWAYS make a crisp plan in "subgoals" on step 1 for multi-step jobs, and explain in "spoken" what you are clicking now and what comes next (e.g., "Clicking File, next Save As").',
@@ -840,12 +848,16 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
 
       // LANE 1: Parallel fast sensing (CDP + UIA + open windows + BitBlt)
       const senseT0 = Date.now();
-      const [cdpDom, cdpTabs, uiTree, winRes, cap] = await Promise.all([
+      const [cdpDom, cdpTabs, uiTree, winRes, cap, ocrMap] = await Promise.all([
         getCdpDomMap(30).catch(() => ({ ok: false, elements: [], url: '', title: '', ms: 0 })),
         listCdpTabs().catch(() => ({ ok: false, tabs: [] })),
         getUiTree(28).catch(() => ({ ok: false, title: '', controls: [], ms: 0 })),
         listWindows(12).catch(() => ({ ok: false, windows: [] })),
         captureDesktop({ maxWidth: 1280, quality: 66 }).catch(() => ({ ok: false })),
+        // On escalation (stuck or deep), give the model exact WinRT OCR text + (x,y) coordinates so it never guesses pixels!
+        stuckEscalated || deepEscalated
+          ? runReadScreenOcr().catch(() => ({ ok: false, elements: [] }))
+          : Promise.resolve({ ok: false, elements: [] }),
       ]);
       if (aborted) break;
 
@@ -891,6 +903,9 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
         appHints.length ? `MATCHING INSTALLED APPS: ${appHints.join(', ')}` : '',
         hasCdp ? `CHROME CDP (${preCdpUrl}):\n${JSON.stringify(cdpDom.elements.slice(0, 26))}` : 'CHROME CDP: not connected.',
         uiTree.ok && uiTree.controls.length ? `WIN32 CONTROLS:\n${JSON.stringify(uiTree.controls.slice(0, 20))}` : '',
+        ocrMap.ok && ocrMap.elements?.length
+          ? `EXACT OCR SCREEN MAP (0..1000 coords):\n${ocrMap.elements.slice(0, 42).map((e) => `${String(e.t).slice(0, 28)}@(${e.x},${e.y})`).join(' | ')}`
+          : '',
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -1032,6 +1047,14 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
           continue;
         }
         const act = sanitized.action;
+        // Always pause before irreversible payment / checkout / account-deletion clicks, even in Act mode!
+        if ((act.action === 'click_text' || act.action === 'cdp_click') && isHighImpactLabel(act.label || act.selector)) {
+          finish({
+            reason: 'needs_approval',
+            message: `Paused before high-impact action "${act.label || act.selector}" — please confirm and click it yourself.`,
+          });
+          return;
+        }
         if (policy === 'ask' && isDangerousAction(act)) {
           finish({
             reason: 'needs_approval',
@@ -1132,7 +1155,8 @@ export async function handleTandemStream({ req, res, apiKey, body }) {
           result: { ok: false, error: e instanceof Error ? e.message : 'exec error' },
           artifact: null,
         }));
-        const item = { action: sig, ok: Boolean(r?.ok), detail: String(r?.text || r?.summary || r?.url || r?.error || '').slice(0, 70) };
+        const execLabel = describeExecAction(act);
+        const item = { action: execLabel, ok: Boolean(r?.ok), detail: String(r?.text || r?.summary || r?.url || r?.error || '').slice(0, 70) };
         execResults.push(item);
         sseWrite(res, 'exec', { step, ...item });
         if (artifact) sseWrite(res, 'artifact', artifact);

@@ -169,7 +169,7 @@ export function SkydivePilotBar({ policy, onSpeak }: SkydivePilotBarProps) {
         credentials: 'include',
         headers: authHdrs(),
         signal: ctrl.signal,
-        body: JSON.stringify({ goal: cleanGoal, policy, maxSteps: 8 }),
+        body: JSON.stringify({ goal: cleanGoal, policy, maxSteps: 12 }),
       });
 
       if (!res.ok || !res.body) {

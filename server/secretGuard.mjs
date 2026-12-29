@@ -91,6 +91,11 @@ export function checkUnsafeAction(act) {
   return null;
 }
 
+export function isHighImpactLabel(label) {
+  const l = String(label || '').toLowerCase();
+  return /\b(place order|pay now|proceed to pay|complete payment|confirm purchase|buy now|delete account|permanently delete|transfer money|send money|checkout and pay)\b/.test(l);
+}
+
 export function redactSecrets(text) {
   return String(text || '')
     .replace(/\b(sk_[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|re_[A-Za-z0-9_-]{10,})\b/g, '[REDACTED]')
