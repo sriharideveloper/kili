@@ -73,6 +73,11 @@ export async function checkAndConsumeSarvamQuota({ req, userId, weight = 1 }) {
     return { allowed: true, byok: true };
   }
 
+  // Local self-hosted BYOK (non-Vercel) uses the owner's own .env key — never cap the owner!
+  if (!process.env.VERCEL) {
+    return { allowed: true, byok: true };
+  }
+
   const trial = getTrialStatus();
   if (!trial.active) {
     return {
